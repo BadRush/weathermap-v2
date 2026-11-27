@@ -121,6 +121,8 @@ docker exec weathermapv2-dev-librenms-1 bash /opt/librenms-weathermap-plugin/doc
 ## Documentation
 
 - [Installation & Operations Guide](./docs/INSTALLATION.md)
+- [Architecture](./docs/ARCHITECTURE.md)
+- [Roadmap](./docs/ROADMAP.md)
 - [Changelog](./CHANGELOG.md)
 - [Contributing Guidelines](./CONTRIBUTING.md)
 - [Security Policy](./SECURITY.md)

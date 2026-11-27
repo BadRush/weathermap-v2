@@ -4,6 +4,18 @@ All notable changes to **`badrush/weathermap-v2`** (**weathermapV2**) will be do
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-11-27
+
+### Added
+- **Project engineering rules (`AGENTS.md`)**: PHP 8.4/8.5, PHPStan Level 8, Laravel Pint, SVG/GD render parity, timestamp timezone, security and release invariants for every change.
+- **Verification runbook (`.agents/skills/weathermap-dev-release/`)**: containerized PHP and frontend verification, GD PNG smoke renders, and the semantic version release checklist.
+- **Architecture documentation (`docs/ARCHITECTURE.md`)**: document model, datasources, render parity pipeline, HTTP surface, console automation and verification topology.
+- **Roadmap (`docs/ROADMAP.md`)**: shipped scope, upcoming 1.1–1.3 themes, out-of-scope items and standing release constraints.
+- **Agent context (`.agents/CONTEXT.md`)**: operating identity, target operators and the non-negotiable render-parity core.
+
+### Changed
+- `.gitattributes` now marks `/.agents` and `/AGENTS.md` as `export-ignore` so Packagist dist archives stay lightweight.
+
 ## [1.0.1] - 2026-11-21
 
 ### Added
