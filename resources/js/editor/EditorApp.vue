@@ -3,10 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ApiError, apiGet, apiJson } from '../shared/api';
 import {
     type AlignGuide,
+    type GroupDragSnapshot,
+    applyGroupTranslation,
     buildArrowPolygon,
     buildLinkPaths,
     buildOrthogonalRoute,
+    captureGroupDragSnapshot,
     classicDefaultScale,
+    computeGroupMoveDelta,
     findNearestSegmentIndex,
     lerp,
     placeLabelOnCenterline,
@@ -15,9 +19,10 @@ import {
     resolveEndpointOffset,
     resolveScaleColor,
     rgbToHex,
+    selectItemsInMarquee,
     snapOrthogonal,
 } from '../shared/geometry';
-import { layoutAnnotation, layoutStaticBadge } from '../shared/layout';
+import { approxTextWidth, layoutAnnotation, layoutStaticBadge } from '../shared/layout';
 import type {
     AccessRule,
     AnnotationDef,
@@ -58,7 +63,8 @@ const errorBanner = ref<string | null>(null);
 const tool = ref<ToolMode>('select');
 const selectedNodeIds = ref<string[]>([]);
 const selectedLinkId = ref<string | null>(null);
-const selectedAnnotationId = ref<string | null>(null);
+const selectedAnnotationIds = ref<string[]>([]);
+const selectedCanvasItem = ref<'title' | 'timestamp' | null>(null);
 const selectedViaIndex = ref<number | null>(null);
 const linkStartNodeId = ref<string | null>(null);
 const newLinkViaStyle = ref<'angled' | 'curved'>('angled');
@@ -75,13 +81,16 @@ const panStart = ref<Point>({ x: 0, y: 0 });
 
 const dragState = ref<
     | null
-    | { kind: 'nodes'; startSvg: Point; initialPositions: Record<string, Point> }
+    | { kind: 'group'; startSvg: Point; snapshot: GroupDragSnapshot; moved: boolean }
     | { kind: 'via'; linkId: string; viaIndex: number }
     | { kind: 'link-badge'; linkId: string; anchor: Point; pointerOffset: Point }
-    | { kind: 'annotation'; annotationId: string; offset: Point }
+    | { kind: 'title'; startSvg: Point; orig: Point; moved: boolean }
+    | { kind: 'timestamp'; startSvg: Point; orig: Point; moved: boolean }
     | { kind: 'legend'; offset: Point }
     | { kind: 'marquee'; start: Point; current: Point }
 >(null);
+
+const TIMESTAMP_PREVIEW_TEXT = 'Updated: 2026-01-01 12:00:00 WIB';
 
 const scaleModalOpen = ref(false);
 const assetsModalOpen = ref(false);
@@ -104,8 +113,10 @@ const canRedo = computed(() => {
     return history?.canRedo() ?? false;
 });
 
+const multiSelectionCount = computed(() => selectedNodeIds.value.length + selectedAnnotationIds.value.length);
+
 const selectedNode = computed<NodeDef | null>(() => {
-    if (!doc.value || selectedNodeIds.value.length !== 1) return null;
+    if (!doc.value || selectedNodeIds.value.length !== 1 || selectedAnnotationIds.value.length > 0) return null;
     return doc.value.nodes.find((n) => n.id === selectedNodeIds.value[0]) ?? null;
 });
 
@@ -115,13 +126,40 @@ const selectedLink = computed<LinkDef | null>(() => {
 });
 
 const selectedAnnotation = computed<AnnotationDef | null>(() => {
-    if (!doc.value || !selectedAnnotationId.value) return null;
-    return doc.value.annotations.find((a) => a.id === selectedAnnotationId.value) ?? null;
+    if (!doc.value || selectedAnnotationIds.value.length !== 1 || selectedNodeIds.value.length > 0) return null;
+    return doc.value.annotations.find((a) => a.id === selectedAnnotationIds.value[0]) ?? null;
+});
+
+const titleHitBox = computed(() => {
+    if (!doc.value || !doc.value.canvas.title) return null;
+    const fs = doc.value.canvas.titleFontSize || 18;
+    const w = Math.max(48, approxTextWidth(doc.value.canvas.title, fs, true) + 14);
+    const h = Math.max(18, Math.round(fs * 1.35));
+    return {
+        x: doc.value.canvas.titleX - 6,
+        y: doc.value.canvas.titleY - fs,
+        width: w,
+        height: h,
+    };
+});
+
+const timestampHitBox = computed(() => {
+    if (!doc.value || !doc.value.canvas.showTimestamp) return null;
+    const fs = doc.value.canvas.timestampFontSize || 10;
+    const w = Math.max(80, approxTextWidth(TIMESTAMP_PREVIEW_TEXT, fs, false) + 12);
+    const h = Math.max(14, Math.round(fs * 1.45));
+    return {
+        x: doc.value.canvas.timestampX - 4,
+        y: doc.value.canvas.timestampY - fs,
+        width: w,
+        height: h,
+    };
 });
 
 const previewLinks = computed(() => {
     if (!doc.value) return [];
     const nodeMap = new Map(doc.value.nodes.map((n) => [n.id, n]));
+    const selectedSet = new Set(selectedNodeIds.value);
     const pairGroups = new Map<string, string[]>();
     for (const l of doc.value.links) {
         const key = l.a.nodeId <= l.b.nodeId ? `${l.a.nodeId}::${l.b.nodeId}` : `${l.b.nodeId}::${l.a.nodeId}`;
@@ -163,6 +201,8 @@ const previewLinks = computed(() => {
                       link.vendorIconSize ?? 16,
                   )
                 : null;
+            const outPreviewLabel = link.bwLabel === 'bits' ? '350M' : '35%';
+            const inPreviewLabel = link.bwLabel === 'bits' ? '500M' : '50%';
             return {
                 link,
                 outPoints: polygonToSvgPoints(outPoly),
@@ -171,6 +211,11 @@ const previewLinks = computed(() => {
                 inColor: previewInColor,
                 outLabelPos,
                 inLabelPos,
+                outPreviewLabel,
+                inPreviewLabel,
+                outPreviewWidth: Math.max(32, approxTextWidth(outPreviewLabel, 8, true) + 10),
+                inPreviewWidth: Math.max(32, approxTextWidth(inPreviewLabel, 8, true) + 10),
+                isGroupSelected: selectedSet.has(link.a.nodeId) && selectedSet.has(link.b.nodeId),
                 badgeAnchor,
                 badgeLayout,
                 outCommentPos: link.outComment ? { x: outLabelPos.x, y: outLabelPos.y + link.bwFontSize + 10 } : null,
@@ -292,11 +337,34 @@ function commitHistory(): void {
     dirty.value = true;
 }
 
+function pruneSelection(): void {
+    if (!doc.value) return;
+    const nodeIds = new Set(doc.value.nodes.map((n) => n.id));
+    const annIds = new Set(doc.value.annotations.map((a) => a.id));
+    selectedNodeIds.value = selectedNodeIds.value.filter((id) => nodeIds.has(id));
+    selectedAnnotationIds.value = selectedAnnotationIds.value.filter((id) => annIds.has(id));
+    if (selectedLinkId.value) {
+        const link = doc.value.links.find((l) => l.id === selectedLinkId.value);
+        if (!link) {
+            selectedLinkId.value = null;
+            selectedViaIndex.value = null;
+        } else if (selectedViaIndex.value !== null && selectedViaIndex.value >= link.via.length) {
+            selectedViaIndex.value = null;
+        }
+    }
+    if (selectedCanvasItem.value === 'title' && !doc.value.canvas.title) {
+        selectedCanvasItem.value = null;
+    } else if (selectedCanvasItem.value === 'timestamp' && !doc.value.canvas.showTimestamp) {
+        selectedCanvasItem.value = null;
+    }
+}
+
 function undo(): void {
     if (!history) return;
     const prev = history.undo();
     if (prev) {
         doc.value = prev;
+        pruneSelection();
         historyVersion.value += 1;
         dirty.value = true;
     }
@@ -307,6 +375,7 @@ function redo(): void {
     const next = history.redo();
     if (next) {
         doc.value = next;
+        pruneSelection();
         historyVersion.value += 1;
         dirty.value = true;
     }
@@ -405,7 +474,8 @@ function onCanvasMouseDown(e: MouseEvent): void {
         });
         selectedNodeIds.value = [id];
         selectedLinkId.value = null;
-        selectedAnnotationId.value = null;
+        selectedAnnotationIds.value = [];
+        selectedCanvasItem.value = null;
         tool.value = 'select';
         commitHistory();
         return;
@@ -436,9 +506,10 @@ function onCanvasMouseDown(e: MouseEvent): void {
             infoUrl: null,
             zOrder: 700,
         });
-        selectedAnnotationId.value = id;
+        selectedAnnotationIds.value = [id];
         selectedNodeIds.value = [];
         selectedLinkId.value = null;
+        selectedCanvasItem.value = null;
         selectedViaIndex.value = null;
         tool.value = 'select';
         commitHistory();
@@ -466,7 +537,8 @@ function onCanvasMouseDown(e: MouseEvent): void {
     if (tool.value === 'select') {
         selectedNodeIds.value = [];
         selectedLinkId.value = null;
-        selectedAnnotationId.value = null;
+        selectedAnnotationIds.value = [];
+        selectedCanvasItem.value = null;
         selectedViaIndex.value = null;
         dragState.value = { kind: 'marquee', start: pt, current: pt };
     }
@@ -490,10 +562,10 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
                 b: { nodeId: node.id, offset: 'C' },
                 via: draftLinkWaypoints.value.map((p) => ({ x: p.x, y: p.y })),
                 viaStyle: newLinkViaStyle.value,
-                width: 7,
+                width: 5,
                 arrowStyle: 'classic',
                 splitPos: 0.5,
-                bwLabel: 'percent',
+                bwLabel: 'bits',
                 inLabelPos: 0.75,
                 outLabelPos: 0.25,
                 bwFontSize: 9,
@@ -521,7 +593,8 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
             alignGuides.value = [];
             selectedNodeIds.value = [];
             selectedLinkId.value = id;
-            selectedAnnotationId.value = null;
+            selectedAnnotationIds.value = [];
+            selectedCanvasItem.value = null;
             selectedViaIndex.value = null;
             tool.value = 'select';
             commitHistory();
@@ -530,31 +603,40 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
     }
 
     selectedLinkId.value = null;
-    selectedAnnotationId.value = null;
+    selectedCanvasItem.value = null;
     selectedViaIndex.value = null;
+    let deselected = false;
     if (e.shiftKey) {
         if (selectedNodeIds.value.includes(node.id)) {
             selectedNodeIds.value = selectedNodeIds.value.filter((id) => id !== node.id);
+            deselected = true;
         } else {
             selectedNodeIds.value = [...selectedNodeIds.value, node.id];
         }
     } else if (!selectedNodeIds.value.includes(node.id)) {
         selectedNodeIds.value = [node.id];
+        selectedAnnotationIds.value = [];
     }
 
-    const initialPositions: Record<string, Point> = {};
-    for (const id of selectedNodeIds.value) {
-        const n = doc.value.nodes.find((item) => item.id === id);
-        if (n) initialPositions[id] = { x: n.x, y: n.y };
+    if (!deselected && (selectedNodeIds.value.length > 0 || selectedAnnotationIds.value.length > 0)) {
+        const snapshot = captureGroupDragSnapshot(
+            doc.value.nodes,
+            doc.value.links,
+            doc.value.annotations,
+            selectedNodeIds.value,
+            selectedAnnotationIds.value,
+            { x: node.x, y: node.y },
+        );
+        dragState.value = { kind: 'group', startSvg: clientToSvg(e), snapshot, moved: false };
     }
-    dragState.value = { kind: 'nodes', startSvg: clientToSvg(e), initialPositions };
 }
 
 function onLinkClick(link: LinkDef, e: MouseEvent): void {
     e.stopPropagation();
     if (tool.value !== 'select') return;
     selectedNodeIds.value = [];
-    selectedAnnotationId.value = null;
+    selectedAnnotationIds.value = [];
+    selectedCanvasItem.value = null;
     selectedLinkId.value = link.id;
     selectedViaIndex.value = null;
 }
@@ -568,7 +650,8 @@ function onLinkDoubleClick(link: LinkDef, e: MouseEvent): void {
     selectedLinkId.value = link.id;
     selectedViaIndex.value = segIdx;
     selectedNodeIds.value = [];
-    selectedAnnotationId.value = null;
+    selectedAnnotationIds.value = [];
+    selectedCanvasItem.value = null;
     commitHistory();
 }
 
@@ -578,7 +661,8 @@ function onMidpointMouseDown(link: LinkDef, segmentIndex: number, pt: Point, e: 
     selectedLinkId.value = link.id;
     selectedViaIndex.value = segmentIndex;
     selectedNodeIds.value = [];
-    selectedAnnotationId.value = null;
+    selectedAnnotationIds.value = [];
+    selectedCanvasItem.value = null;
     dragState.value = { kind: 'via', linkId: link.id, viaIndex: segmentIndex };
 }
 
@@ -587,7 +671,8 @@ function onViaMouseDown(link: LinkDef, idx: number, e: MouseEvent): void {
     selectedLinkId.value = link.id;
     selectedViaIndex.value = idx;
     selectedNodeIds.value = [];
-    selectedAnnotationId.value = null;
+    selectedAnnotationIds.value = [];
+    selectedCanvasItem.value = null;
     dragState.value = { kind: 'via', linkId: link.id, viaIndex: idx };
 }
 
@@ -597,7 +682,8 @@ function onLinkBadgeMouseDown(link: LinkDef, anchor: Point, e: MouseEvent): void
     selectedLinkId.value = link.id;
     selectedViaIndex.value = null;
     selectedNodeIds.value = [];
-    selectedAnnotationId.value = null;
+    selectedAnnotationIds.value = [];
+    selectedCanvasItem.value = null;
     const pt = clientToSvg(e);
     const currentCenter = {
         x: anchor.x + (link.staticLabelOffsetX ?? 0),
@@ -615,17 +701,66 @@ function onLinkBadgeMouseDown(link: LinkDef, anchor: Point, e: MouseEvent): void
 }
 
 function onAnnotationMouseDown(ann: AnnotationDef, e: MouseEvent): void {
-    if (e.button !== 0 || tool.value !== 'select') return;
+    if (!doc.value || e.button !== 0 || tool.value !== 'select') return;
     e.stopPropagation();
-    selectedAnnotationId.value = ann.id;
+    selectedLinkId.value = null;
+    selectedCanvasItem.value = null;
+    selectedViaIndex.value = null;
+    let deselected = false;
+    if (e.shiftKey) {
+        if (selectedAnnotationIds.value.includes(ann.id)) {
+            selectedAnnotationIds.value = selectedAnnotationIds.value.filter((id) => id !== ann.id);
+            deselected = true;
+        } else {
+            selectedAnnotationIds.value = [...selectedAnnotationIds.value, ann.id];
+        }
+    } else if (!selectedAnnotationIds.value.includes(ann.id)) {
+        selectedAnnotationIds.value = [ann.id];
+        selectedNodeIds.value = [];
+    }
+
+    if (!deselected && (selectedNodeIds.value.length > 0 || selectedAnnotationIds.value.length > 0)) {
+        const snapshot = captureGroupDragSnapshot(
+            doc.value.nodes,
+            doc.value.links,
+            doc.value.annotations,
+            selectedNodeIds.value,
+            selectedAnnotationIds.value,
+            { x: ann.x, y: ann.y },
+        );
+        dragState.value = { kind: 'group', startSvg: clientToSvg(e), snapshot, moved: false };
+    }
+}
+
+function onTitleMouseDown(e: MouseEvent): void {
+    if (!doc.value || e.button !== 0 || tool.value !== 'select') return;
+    e.stopPropagation();
     selectedNodeIds.value = [];
+    selectedAnnotationIds.value = [];
     selectedLinkId.value = null;
     selectedViaIndex.value = null;
-    const pt = clientToSvg(e);
+    selectedCanvasItem.value = 'title';
     dragState.value = {
-        kind: 'annotation',
-        annotationId: ann.id,
-        offset: { x: pt.x - ann.x, y: pt.y - ann.y },
+        kind: 'title',
+        startSvg: clientToSvg(e),
+        orig: { x: doc.value.canvas.titleX, y: doc.value.canvas.titleY },
+        moved: false,
+    };
+}
+
+function onTimestampMouseDown(e: MouseEvent): void {
+    if (!doc.value || e.button !== 0 || tool.value !== 'select') return;
+    e.stopPropagation();
+    selectedNodeIds.value = [];
+    selectedAnnotationIds.value = [];
+    selectedLinkId.value = null;
+    selectedViaIndex.value = null;
+    selectedCanvasItem.value = 'timestamp';
+    dragState.value = {
+        kind: 'timestamp',
+        startSvg: clientToSvg(e),
+        orig: { x: doc.value.canvas.timestampX, y: doc.value.canvas.timestampY },
+        moved: false,
     };
 }
 
@@ -679,6 +814,7 @@ function addViaMidpoint(): void {
 function onLegendMouseDown(e: MouseEvent): void {
     if (!doc.value) return;
     e.stopPropagation();
+    selectedCanvasItem.value = null;
     const pt = clientToSvg(e);
     dragState.value = {
         kind: 'legend',
@@ -718,16 +854,20 @@ function onMouseMove(e: MouseEvent): void {
 
     if (!dragState.value) return;
 
-    if (dragState.value.kind === 'nodes') {
-        const dx = pt.x - dragState.value.startSvg.x;
-        const dy = pt.y - dragState.value.startSvg.y;
-        for (const [id, orig] of Object.entries(dragState.value.initialPositions)) {
-            const node = doc.value.nodes.find((n) => n.id === id);
-            if (node) {
-                node.x = snap(orig.x + dx);
-                node.y = snap(orig.y + dy);
-            }
+    if (dragState.value.kind === 'group') {
+        const rawDx = pt.x - dragState.value.startSvg.x;
+        const rawDy = pt.y - dragState.value.startSvg.y;
+        const delta = computeGroupMoveDelta(
+            dragState.value.snapshot.anchorInitial,
+            rawDx,
+            rawDy,
+            Boolean(doc.value.settings.snapToGrid),
+            doc.value.settings.gridSize || 20,
+        );
+        if (delta.x !== 0 || delta.y !== 0) {
+            dragState.value.moved = true;
         }
+        applyGroupTranslation(doc.value.nodes, doc.value.links, doc.value.annotations, dragState.value.snapshot, delta);
     } else if (dragState.value.kind === 'via') {
         const { linkId, viaIndex } = dragState.value;
         const link = doc.value.links.find((l) => l.id === linkId);
@@ -760,12 +900,27 @@ function onMouseMove(e: MouseEvent): void {
             targetLink.staticLabelOffsetX = Math.max(-400, Math.min(400, Math.round(targetCenterX - anchor.x)));
             targetLink.staticLabelOffsetY = Math.max(-400, Math.min(400, Math.round(targetCenterY - anchor.y)));
         }
-    } else if (dragState.value.kind === 'annotation') {
-        const annId = dragState.value.annotationId;
-        const ann = doc.value.annotations.find((a) => a.id === annId);
-        if (ann) {
-            ann.x = snap(pt.x - dragState.value.offset.x);
-            ann.y = snap(pt.y - dragState.value.offset.y);
+    } else if (dragState.value.kind === 'title') {
+        const minY = Math.max(10, doc.value.canvas.titleFontSize || 18);
+        const maxX = Math.max(0, doc.value.canvas.width - 20);
+        const maxY = Math.max(minY, doc.value.canvas.height - 4);
+        const nx = Math.max(0, Math.min(maxX, snap(dragState.value.orig.x + (pt.x - dragState.value.startSvg.x))));
+        const ny = Math.max(minY, Math.min(maxY, snap(dragState.value.orig.y + (pt.y - dragState.value.startSvg.y))));
+        if (nx !== doc.value.canvas.titleX || ny !== doc.value.canvas.titleY) {
+            dragState.value.moved = true;
+            doc.value.canvas.titleX = nx;
+            doc.value.canvas.titleY = ny;
+        }
+    } else if (dragState.value.kind === 'timestamp') {
+        const minY = Math.max(10, doc.value.canvas.timestampFontSize || 10);
+        const maxX = Math.max(0, doc.value.canvas.width - 20);
+        const maxY = Math.max(minY, doc.value.canvas.height - 4);
+        const nx = Math.max(0, Math.min(maxX, snap(dragState.value.orig.x + (pt.x - dragState.value.startSvg.x))));
+        const ny = Math.max(minY, Math.min(maxY, snap(dragState.value.orig.y + (pt.y - dragState.value.startSvg.y))));
+        if (nx !== doc.value.canvas.timestampX || ny !== doc.value.canvas.timestampY) {
+            dragState.value.moved = true;
+            doc.value.canvas.timestampX = nx;
+            doc.value.canvas.timestampY = ny;
         }
     } else if (dragState.value.kind === 'legend') {
         doc.value.legend.x = snap(pt.x - dragState.value.offset.x);
@@ -789,9 +944,13 @@ function onMouseUp(): void {
         const minY = Math.min(dragState.value.start.y, dragState.value.current.y);
         const maxY = Math.max(dragState.value.start.y, dragState.value.current.y);
         if (maxX - minX > 4 || maxY - minY > 4) {
-            selectedNodeIds.value = doc.value.nodes
-                .filter((n) => n.x >= minX && n.x <= maxX && n.y >= minY && n.y <= maxY)
-                .map((n) => n.id);
+            const hit = selectItemsInMarquee(doc.value.nodes, doc.value.annotations, { minX, maxX, minY, maxY });
+            selectedNodeIds.value = hit.nodeIds;
+            selectedAnnotationIds.value = hit.annotationIds;
+        }
+    } else if (dragState.value.kind === 'group' || dragState.value.kind === 'title' || dragState.value.kind === 'timestamp') {
+        if (dragState.value.moved) {
+            commitHistory();
         }
     } else {
         commitHistory();
@@ -809,9 +968,15 @@ function onWheel(e: WheelEvent): void {
 
 function deleteSelected(): void {
     if (!doc.value) return;
-    if (selectedAnnotationId.value) {
-        doc.value.annotations = doc.value.annotations.filter((a) => a.id !== selectedAnnotationId.value);
-        selectedAnnotationId.value = null;
+    if (selectedCanvasItem.value === 'title' && doc.value.canvas.title) {
+        doc.value.canvas.title = '';
+        selectedCanvasItem.value = null;
+        commitHistory();
+        return;
+    }
+    if (selectedCanvasItem.value === 'timestamp' && doc.value.canvas.showTimestamp) {
+        doc.value.canvas.showTimestamp = false;
+        selectedCanvasItem.value = null;
         commitHistory();
         return;
     }
@@ -829,11 +994,20 @@ function deleteSelected(): void {
         commitHistory();
         return;
     }
-    if (selectedNodeIds.value.length > 0) {
-        const removed = new Set(selectedNodeIds.value);
-        doc.value.nodes = doc.value.nodes.filter((n) => !removed.has(n.id));
-        doc.value.links = doc.value.links.filter((l) => !removed.has(l.a.nodeId) && !removed.has(l.b.nodeId));
+    if (selectedNodeIds.value.length > 0 || selectedAnnotationIds.value.length > 0) {
+        const removedNodes = new Set(selectedNodeIds.value);
+        const removedAnnotations = new Set(selectedAnnotationIds.value);
+        if (removedNodes.size > 0) {
+            doc.value.nodes = doc.value.nodes.filter((n) => !removedNodes.has(n.id));
+            doc.value.links = doc.value.links.filter(
+                (l) => !removedNodes.has(l.a.nodeId) && !removedNodes.has(l.b.nodeId),
+            );
+        }
+        if (removedAnnotations.size > 0) {
+            doc.value.annotations = doc.value.annotations.filter((a) => !removedAnnotations.has(a.id));
+        }
         selectedNodeIds.value = [];
+        selectedAnnotationIds.value = [];
         commitHistory();
     }
 }
@@ -885,6 +1059,19 @@ function onKeydown(e: KeyboardEvent): void {
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void saveMap();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        if (!doc.value) return;
+        e.preventDefault();
+        tool.value = 'select';
+        linkStartNodeId.value = null;
+        draftLinkWaypoints.value = [];
+        draftCursorPos.value = null;
+        alignGuides.value = [];
+        selectedNodeIds.value = doc.value.nodes.map((n) => n.id);
+        selectedAnnotationIds.value = doc.value.annotations.map((a) => a.id);
+        selectedLinkId.value = null;
+        selectedViaIndex.value = null;
+        selectedCanvasItem.value = null;
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         if (tool.value === 'add-link' && linkStartNodeId.value && draftLinkWaypoints.value.length > 0) {
@@ -895,6 +1082,7 @@ function onKeydown(e: KeyboardEvent): void {
     } else if (e.key === 'Escape') {
         tool.value = 'select';
         linkStartNodeId.value = null;
+        selectedCanvasItem.value = null;
         draftLinkWaypoints.value = [];
         draftCursorPos.value = null;
         alignGuides.value = [];
@@ -1083,43 +1271,43 @@ onBeforeUnmount(() => {
                                     v-if="item.outPoints"
                                     :points="item.outPoints"
                                     :fill="item.outColor"
-                                    :stroke="selectedLinkId === item.link.id ? '#38bdf8' : item.link.outlineColor"
-                                    :stroke-width="selectedLinkId === item.link.id ? 2.5 : 1"
+                                    :stroke="selectedLinkId === item.link.id || item.isGroupSelected ? '#38bdf8' : item.link.outlineColor"
+                                    :stroke-width="selectedLinkId === item.link.id ? 2.5 : item.isGroupSelected ? 2 : 1"
                                     style="cursor: pointer"
                                 />
                                 <polygon
                                     v-if="item.inPoints"
                                     :points="item.inPoints"
                                     :fill="item.inColor"
-                                    :stroke="selectedLinkId === item.link.id ? '#38bdf8' : item.link.outlineColor"
-                                    :stroke-width="selectedLinkId === item.link.id ? 2.5 : 1"
+                                    :stroke="selectedLinkId === item.link.id || item.isGroupSelected ? '#38bdf8' : item.link.outlineColor"
+                                    :stroke-width="selectedLinkId === item.link.id ? 2.5 : item.isGroupSelected ? 2 : 1"
                                     style="cursor: pointer"
                                 />
 
                                 <g v-if="item.link.bwLabel !== 'none'" pointer-events="none">
                                     <rect
-                                        :x="item.outLabelPos.x - 16"
+                                        :x="item.outLabelPos.x - item.outPreviewWidth / 2"
                                         :y="item.outLabelPos.y - 8"
-                                        width="32"
+                                        :width="item.outPreviewWidth"
                                         height="16"
                                         rx="3"
                                         :fill="item.outColor"
                                         stroke="#0f172a"
                                     />
                                     <text :x="item.outLabelPos.x" :y="item.outLabelPos.y" text-anchor="middle" dominant-baseline="central" font-size="8" font-weight="700" fill="#0f172a">
-                                        35%
+                                        {{ item.outPreviewLabel }}
                                     </text>
                                     <rect
-                                        :x="item.inLabelPos.x - 16"
+                                        :x="item.inLabelPos.x - item.inPreviewWidth / 2"
                                         :y="item.inLabelPos.y - 8"
-                                        width="32"
+                                        :width="item.inPreviewWidth"
                                         height="16"
                                         rx="3"
                                         :fill="item.inColor"
                                         stroke="#0f172a"
                                     />
                                     <text :x="item.inLabelPos.x" :y="item.inLabelPos.y" text-anchor="middle" dominant-baseline="central" font-size="8" font-weight="700" fill="#0f172a">
-                                        50%
+                                        {{ item.inPreviewLabel }}
                                     </text>
                                 </g>
 
@@ -1307,6 +1495,7 @@ onBeforeUnmount(() => {
                             <g
                                 v-for="node in doc.nodes"
                                 :key="node.id"
+                                :data-node-id="node.id"
                                 style="cursor: grab"
                                 @mousedown="onNodeMouseDown(node, $event)"
                             >
@@ -1357,6 +1546,7 @@ onBeforeUnmount(() => {
                             <g
                                 v-for="item in previewAnnotations"
                                 :key="item.ann.id"
+                                :data-annotation-id="item.ann.id"
                                 :transform="`translate(${item.ann.x}, ${item.ann.y})`"
                                 style="cursor: grab"
                                 @mousedown="onAnnotationMouseDown(item.ann, $event)"
@@ -1368,8 +1558,8 @@ onBeforeUnmount(() => {
                                     :height="item.layout.boxH"
                                     rx="6"
                                     :fill="item.ann.style === 'card' ? item.ann.bgColor : 'transparent'"
-                                    :stroke="selectedAnnotationId === item.ann.id ? '#38bdf8' : item.ann.style === 'card' ? item.ann.borderColor : 'rgba(148,163,184,0.35)'"
-                                    :stroke-width="selectedAnnotationId === item.ann.id ? 2 : 1"
+                                    :stroke="selectedAnnotationIds.includes(item.ann.id) ? '#38bdf8' : item.ann.style === 'card' ? item.ann.borderColor : 'rgba(148,163,184,0.35)'"
+                                    :stroke-width="selectedAnnotationIds.includes(item.ann.id) ? 2 : 1"
                                     :stroke-dasharray="item.ann.style === 'plain' ? '4 3' : undefined"
                                 />
                                 <image
@@ -1428,18 +1618,64 @@ onBeforeUnmount(() => {
                                 </template>
                             </g>
 
-                            <!-- Title preview -->
-                            <text
-                                v-if="doc.canvas.title"
-                                :x="doc.canvas.titleX"
-                                :y="doc.canvas.titleY"
-                                :font-size="doc.canvas.titleFontSize"
-                                font-weight="700"
-                                :fill="doc.canvas.titleColor"
-                                pointer-events="none"
+                            <!-- Draggable & Editable Map Title -->
+                            <g
+                                v-if="doc.canvas.title && titleHitBox"
+                                data-testid="canvas-title"
+                                style="cursor: grab"
+                                @mousedown="onTitleMouseDown"
                             >
-                                {{ doc.canvas.title }}
-                            </text>
+                                <rect
+                                    :x="titleHitBox.x"
+                                    :y="titleHitBox.y"
+                                    :width="titleHitBox.width"
+                                    :height="titleHitBox.height"
+                                    rx="4"
+                                    :fill="selectedCanvasItem === 'title' ? 'rgba(56,189,248,0.12)' : 'transparent'"
+                                    :stroke="selectedCanvasItem === 'title' ? '#38bdf8' : 'rgba(148,163,184,0.22)'"
+                                    :stroke-width="selectedCanvasItem === 'title' ? 1.5 : 0.8"
+                                    stroke-dasharray="4 3"
+                                />
+                                <text
+                                    :x="doc.canvas.titleX"
+                                    :y="doc.canvas.titleY"
+                                    :font-size="doc.canvas.titleFontSize"
+                                    font-weight="700"
+                                    :fill="doc.canvas.titleColor"
+                                    pointer-events="none"
+                                >
+                                    {{ doc.canvas.title }}
+                                </text>
+                            </g>
+
+                            <!-- Draggable & Editable Timestamp Preview -->
+                            <g
+                                v-if="doc.canvas.showTimestamp && timestampHitBox"
+                                data-testid="canvas-timestamp"
+                                style="cursor: grab"
+                                @mousedown="onTimestampMouseDown"
+                            >
+                                <rect
+                                    :x="timestampHitBox.x"
+                                    :y="timestampHitBox.y"
+                                    :width="timestampHitBox.width"
+                                    :height="timestampHitBox.height"
+                                    rx="4"
+                                    :fill="selectedCanvasItem === 'timestamp' ? 'rgba(56,189,248,0.12)' : 'transparent'"
+                                    :stroke="selectedCanvasItem === 'timestamp' ? '#38bdf8' : 'rgba(148,163,184,0.18)'"
+                                    :stroke-width="selectedCanvasItem === 'timestamp' ? 1.5 : 0.8"
+                                    stroke-dasharray="4 3"
+                                />
+                                <text
+                                    :x="doc.canvas.timestampX"
+                                    :y="doc.canvas.timestampY"
+                                    :font-size="doc.canvas.timestampFontSize"
+                                    :fill="doc.canvas.timestampColor"
+                                    pointer-events="none"
+                                >
+                                    {{ TIMESTAMP_PREVIEW_TEXT }}
+                                </text>
+                            </g>
 
                             <!-- Marquee multi-select box -->
                             <rect
@@ -1461,8 +1697,11 @@ onBeforeUnmount(() => {
                     :selected-node="selectedNode"
                     :selected-link="selectedLink"
                     :selected-annotation="selectedAnnotation"
+                    :selected-canvas-item="selectedCanvasItem"
                     :selected-via-index="selectedViaIndex"
-                    :multi-count="selectedNodeIds.length"
+                    :multi-count="multiSelectionCount"
+                    :multi-node-count="selectedNodeIds.length"
+                    :multi-annotation-count="selectedAnnotationIds.length"
                     :png-enabled="pngEnabled"
                     @commit="commitHistory"
                     @delete-selected="deleteSelected"

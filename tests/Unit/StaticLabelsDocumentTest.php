@@ -131,4 +131,47 @@ final class StaticLabelsDocumentTest extends TestCase
         $fallbackScene = $builder->build($doc, now: 1_760_000_000, timezone: 'Invalid/Timezone');
         $this->assertSame('Updated: 2025-10-09 15:53:20 WIB', $fallbackScene->timestampText);
     }
+
+    public function test_link_defaults_use_width_5_and_auto_bits_while_preserving_explicit_legacy_values(): void
+    {
+        $constructed = new LinkDef('l-default', new LinkEndpoint('n1'), new LinkEndpoint('n2'));
+        $this->assertSame(5.0, $constructed->width);
+        $this->assertSame(LinkDef::BWLABEL_BITS, $constructed->bwLabel);
+
+        $fromMinimal = LinkDef::fromArray([
+            'id' => 'l-min',
+            'a' => ['nodeId' => 'n1'],
+            'b' => ['nodeId' => 'n2'],
+        ]);
+        $this->assertSame(5.0, $fromMinimal->width);
+        $this->assertSame(LinkDef::BWLABEL_BITS, $fromMinimal->bwLabel);
+
+        $legacy = LinkDef::fromArray([
+            'id' => 'l-legacy',
+            'a' => ['nodeId' => 'n1'],
+            'b' => ['nodeId' => 'n2'],
+            'width' => 7,
+            'bwLabel' => 'percent',
+        ]);
+        $this->assertSame(7.0, $legacy->width);
+        $this->assertSame(LinkDef::BWLABEL_PERCENT, $legacy->bwLabel);
+    }
+
+    public function test_validator_rejects_invalid_canvas_title_and_timestamp_colors(): void
+    {
+        $errors = DocumentValidator::validate([
+            'canvas' => [
+                'width' => 1000,
+                'height' => 640,
+                'bgColor' => '#0f172a',
+                'titleColor' => 'not-a-color',
+                'timestampColor' => '#12345',
+            ],
+            'nodes' => [],
+            'links' => [],
+        ]);
+        $joined = implode("\n", $errors);
+        $this->assertStringContainsString('canvas.titleColor', $joined);
+        $this->assertStringContainsString('canvas.timestampColor', $joined);
+    }
 }

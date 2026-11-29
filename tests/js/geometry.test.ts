@@ -2,18 +2,22 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+    applyGroupTranslation,
     buildArrowPolygon,
     buildLinkPaths,
     buildOrthogonalRoute,
+    captureGroupDragSnapshot,
     classicDefaultScale,
+    computeGroupMoveDelta,
     contrastText,
     findNearestSegmentIndex,
     placeLabelOnCenterline,
     resolveEndpointOffset,
     resolveScaleColor,
+    selectItemsInMarquee,
     snapOrthogonal,
 } from '../../resources/js/shared/geometry';
-import type { LinkDef, NodeDef, ScaleDef } from '../../resources/js/shared/types';
+import type { AnnotationDef, LinkDef, NodeDef, ScaleDef } from '../../resources/js/shared/types';
 
 interface FixtureData {
     endpointOffsets: Array<{
@@ -153,5 +157,76 @@ describe('TypeScript geometry parity with PHP engine', () => {
         expect(resolveScaleColor(grad, 50)).toBe('#326419');
         expect(contrastText('#ffffff')).toBe('#0f172a');
         expect(contrastText('#0f172a')).toBe('#f8fafc');
+    });
+
+    it('translates selected nodes, both-endpoint link VIAs, and annotations with one shared snapped delta', () => {
+        const nodes = [
+            { id: 'n1', x: 105, y: 113 },
+            { id: 'n2', x: 305, y: 113 },
+            { id: 'n3', x: 500, y: 300 },
+        ] as NodeDef[];
+        const links = [
+            {
+                id: 'l-both',
+                a: { nodeId: 'n1', offset: 'C' },
+                b: { nodeId: 'n2', offset: 'C' },
+                via: [
+                    { x: 205, y: 113 },
+                    { x: 205, y: 213 },
+                ],
+            },
+            {
+                id: 'l-partial',
+                a: { nodeId: 'n2', offset: 'C' },
+                b: { nodeId: 'n3', offset: 'C' },
+                via: [{ x: 400, y: 200 }],
+            },
+        ] as LinkDef[];
+        const annotations = [
+            { id: 'a1', x: 150, y: 60 },
+            { id: 'a2', x: 600, y: 400 },
+        ] as AnnotationDef[];
+
+        const snapshot = captureGroupDragSnapshot(nodes, links, annotations, ['n1', 'n2'], ['a1'], { x: 105, y: 113 });
+        expect(Object.keys(snapshot.linkVias)).toEqual(['l-both']);
+
+        const delta = computeGroupMoveDelta(snapshot.anchorInitial, 33, 24, true, 20);
+        expect(delta).toEqual({ x: 35, y: 27 });
+
+        const unsnappedDelta = computeGroupMoveDelta(snapshot.anchorInitial, 33.4, 24.6, false, 20);
+        expect(unsnappedDelta).toEqual({ x: 33, y: 25 });
+
+        applyGroupTranslation(nodes, links, annotations, snapshot, delta);
+
+        expect(nodes[0]).toMatchObject({ x: 140, y: 140 });
+        expect(nodes[1]).toMatchObject({ x: 340, y: 140 });
+        expect(nodes[2]).toMatchObject({ x: 500, y: 300 });
+        expect(links[0]!.via).toEqual([
+            { x: 240, y: 140 },
+            { x: 240, y: 240 },
+        ]);
+        // Exact 90-degree orthogonal alignment preserved relative to endpoints
+        expect(links[0]!.via[0]!.y - nodes[0]!.y).toBe(0);
+        // Partial link's VIA remains untouched
+        expect(links[1]!.via).toEqual([{ x: 400, y: 200 }]);
+        // Selected annotation moves identically; unselected stays put
+        expect(annotations[0]).toMatchObject({ x: 185, y: 87 });
+        expect(annotations[1]).toMatchObject({ x: 600, y: 400 });
+    });
+
+    it('selects both nodes and annotations inside marquee bounds', () => {
+        const nodes = [
+            { id: 'n1', x: 100, y: 100 },
+            { id: 'n2', x: 500, y: 500 },
+        ] as NodeDef[];
+        const annotations = [
+            { id: 'a1', x: 120, y: 140 },
+            { id: 'a2', x: 480, y: 480 },
+        ] as AnnotationDef[];
+
+        expect(selectItemsInMarquee(nodes, annotations, { minX: 50, maxX: 250, minY: 50, maxY: 250 })).toEqual({
+            nodeIds: ['n1'],
+            annotationIds: ['a1'],
+        });
     });
 });

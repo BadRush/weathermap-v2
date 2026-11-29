@@ -29,10 +29,10 @@ final readonly class LinkDef
         public LinkEndpoint $b,
         public array $via = [],
         public string $viaStyle = self::VIA_CURVED,
-        public float $width = 7.0,
+        public float $width = 5.0,
         public string $arrowStyle = self::ARROW_CLASSIC,
         public float $splitPos = 0.5,
-        public string $bwLabel = self::BWLABEL_PERCENT,
+        public string $bwLabel = self::BWLABEL_BITS,
         public float $inLabelPos = 0.75,
         public float $outLabelPos = 0.25,
         public int $bwFontSize = 9,
@@ -79,9 +79,9 @@ final readonly class LinkDef
             $arrowStyle = self::ARROW_CLASSIC;
         }
 
-        $bwLabel = is_string($data['bwLabel'] ?? null) ? $data['bwLabel'] : self::BWLABEL_PERCENT;
+        $bwLabel = is_string($data['bwLabel'] ?? null) ? $data['bwLabel'] : self::BWLABEL_BITS;
         if (! in_array($bwLabel, [self::BWLABEL_PERCENT, self::BWLABEL_BITS, self::BWLABEL_NONE], true)) {
-            $bwLabel = self::BWLABEL_PERCENT;
+            $bwLabel = self::BWLABEL_BITS;
         }
 
         return new self(
@@ -90,7 +90,7 @@ final readonly class LinkDef
             b: LinkEndpoint::fromArray(is_array($data['b'] ?? null) ? $data['b'] : []),
             via: $via,
             viaStyle: $viaStyle,
-            width: max(2.0, min(40.0, is_numeric($data['width'] ?? null) ? (float) $data['width'] : 7.0)),
+            width: max(2.0, min(40.0, is_numeric($data['width'] ?? null) ? (float) $data['width'] : 5.0)),
             arrowStyle: $arrowStyle,
             splitPos: max(0.1, min(0.9, is_numeric($data['splitPos'] ?? null) ? (float) $data['splitPos'] : 0.5)),
             bwLabel: $bwLabel,

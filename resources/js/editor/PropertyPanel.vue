@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { apiGet } from '../shared/api';
 import { formatBits } from '../shared/geometry';
 import type {
@@ -13,15 +13,39 @@ import type {
     TargetTerm,
 } from '../shared/types';
 
-const props = defineProps<{
-    doc: MapDocument;
-    selectedNode: NodeDef | null;
-    selectedLink: LinkDef | null;
-    selectedAnnotation: AnnotationDef | null;
-    selectedViaIndex: number | null;
-    multiCount: number;
-    pngEnabled: boolean;
-}>();
+const props = withDefaults(
+    defineProps<{
+        doc: MapDocument;
+        selectedNode: NodeDef | null;
+        selectedLink: LinkDef | null;
+        selectedAnnotation: AnnotationDef | null;
+        selectedCanvasItem?: 'title' | 'timestamp' | null;
+        selectedViaIndex: number | null;
+        multiCount: number;
+        multiNodeCount?: number;
+        multiAnnotationCount?: number;
+        pngEnabled: boolean;
+    }>(),
+    {
+        selectedCanvasItem: null,
+        multiNodeCount: 0,
+        multiAnnotationCount: 0,
+    },
+);
+
+const multiSelectionSummary = computed(() => {
+    const parts: string[] = [];
+    if (props.multiNodeCount > 0) {
+        parts.push(`${props.multiNodeCount} ${props.multiNodeCount === 1 ? 'Node' : 'Nodes'}`);
+    }
+    if (props.multiAnnotationCount > 0) {
+        parts.push(`${props.multiAnnotationCount} ${props.multiAnnotationCount === 1 ? 'Label' : 'Labels'}`);
+    }
+    if (parts.length === 0) {
+        return `${props.multiCount} Items Selected`;
+    }
+    return `${parts.join(', ')} Selected`;
+});
 
 const emit = defineEmits<{
     (e: 'commit'): void;
@@ -152,11 +176,96 @@ function moveVia(idx: number, delta: -1 | 1): void {
     <aside class="wm-inspector" aria-label="Properties inspector">
         <!-- Multi-select summary -->
         <template v-if="multiCount > 1">
-            <h3 class="wm-panel-title">{{ multiCount }} Nodes Selected</h3>
-            <p style="font-size: 13px; color: var(--wm-muted)">Drag any selected node on the canvas to move the group together.</p>
+            <h3 class="wm-panel-title">{{ multiSelectionSummary }}</h3>
+            <p style="font-size: 13px; color: var(--wm-muted)">
+                Drag any selected node or label on the canvas to move nodes, routed cables (VIA), and labels together.
+            </p>
             <button type="button" class="wm-btn wm-btn-danger" style="width: 100%" @click="emit('delete-selected')">
-                Delete Selected Nodes
+                Delete Selected Items
             </button>
+        </template>
+
+        <!-- Selected Map Title Inspector -->
+        <template v-else-if="selectedCanvasItem === 'title'">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px">
+                <h3 class="wm-panel-title" style="margin: 0">Map Title</h3>
+                <button
+                    type="button"
+                    class="wm-btn wm-btn-danger"
+                    @click="doc.canvas.title = ''; emit('commit')"
+                >
+                    Clear Title
+                </button>
+            </div>
+
+            <div class="wm-field">
+                <label class="wm-label" for="wm-t-text">Title Text</label>
+                <input id="wm-t-text" v-model="doc.canvas.title" class="wm-input" placeholder="Network Weathermap" @change="emit('commit')" />
+            </div>
+
+            <div class="wm-row wm-field">
+                <div>
+                    <label class="wm-label" for="wm-t-x">X</label>
+                    <input id="wm-t-x" v-model.number="doc.canvas.titleX" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+                <div>
+                    <label class="wm-label" for="wm-t-y">Y</label>
+                    <input id="wm-t-y" v-model.number="doc.canvas.titleY" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+            </div>
+
+            <div class="wm-row wm-field">
+                <div>
+                    <label class="wm-label" for="wm-t-size">Font Size (px)</label>
+                    <input id="wm-t-size" v-model.number="doc.canvas.titleFontSize" type="number" min="6" max="72" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+                <div>
+                    <label class="wm-label" for="wm-t-color">Text Color</label>
+                    <input id="wm-t-color" v-model="doc.canvas.titleColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
+                </div>
+            </div>
+
+            <p style="font-size: 12px; color: var(--wm-muted); margin: 0">
+                Tip: Drag the title directly on the canvas to reposition it.
+            </p>
+        </template>
+
+        <!-- Selected Timestamp Inspector -->
+        <template v-else-if="selectedCanvasItem === 'timestamp'">
+            <h3 class="wm-panel-title">Timestamp</h3>
+
+            <div class="wm-field">
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 13px">
+                    <input id="wm-ts-show" v-model="doc.canvas.showTimestamp" type="checkbox" @change="emit('commit')" />
+                    Show Updated Timestamp
+                </label>
+            </div>
+
+            <div class="wm-row wm-field">
+                <div>
+                    <label class="wm-label" for="wm-ts-x">X</label>
+                    <input id="wm-ts-x" v-model.number="doc.canvas.timestampX" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+                <div>
+                    <label class="wm-label" for="wm-ts-y">Y</label>
+                    <input id="wm-ts-y" v-model.number="doc.canvas.timestampY" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+            </div>
+
+            <div class="wm-row wm-field">
+                <div>
+                    <label class="wm-label" for="wm-ts-size">Font Size (px)</label>
+                    <input id="wm-ts-size" v-model.number="doc.canvas.timestampFontSize" type="number" min="6" max="48" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+                <div>
+                    <label class="wm-label" for="wm-ts-color">Text Color</label>
+                    <input id="wm-ts-color" v-model="doc.canvas.timestampColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
+                </div>
+            </div>
+
+            <p style="font-size: 12px; color: var(--wm-muted); margin: 0">
+                Tip: Drag the timestamp directly on the canvas to reposition it.
+            </p>
         </template>
 
         <!-- Selected Free-Floating Static Label (Annotation) Inspector -->
@@ -784,7 +893,56 @@ function moveVia(idx: number, delta: -1 | 1): void {
 
             <div class="wm-field">
                 <label class="wm-label" for="wm-c-title">Map Title</label>
-                <input id="wm-c-title" v-model="doc.canvas.title" class="wm-input" @change="emit('commit')" />
+                <input id="wm-c-title" v-model="doc.canvas.title" class="wm-input" placeholder="Leave empty to hide title" @change="emit('commit')" />
+            </div>
+
+            <div class="wm-row wm-field">
+                <div>
+                    <label class="wm-label" for="wm-c-title-x">Title X</label>
+                    <input id="wm-c-title-x" v-model.number="doc.canvas.titleX" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+                <div>
+                    <label class="wm-label" for="wm-c-title-y">Title Y</label>
+                    <input id="wm-c-title-y" v-model.number="doc.canvas.titleY" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+            </div>
+
+            <div class="wm-row wm-field">
+                <div>
+                    <label class="wm-label" for="wm-c-title-size">Title Size (px)</label>
+                    <input id="wm-c-title-size" v-model.number="doc.canvas.titleFontSize" type="number" min="6" max="72" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+                <div>
+                    <label class="wm-label" for="wm-c-title-color">Title Color</label>
+                    <input id="wm-c-title-color" v-model="doc.canvas.titleColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
+                </div>
+            </div>
+
+            <div class="wm-field" style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)">
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 8px">
+                    <input id="wm-c-ts-show" v-model="doc.canvas.showTimestamp" type="checkbox" @change="emit('commit')" />
+                    Show Updated Timestamp
+                </label>
+                <div class="wm-row" style="margin-bottom: 6px">
+                    <div>
+                        <label class="wm-label" for="wm-c-ts-x">Timestamp X</label>
+                        <input id="wm-c-ts-x" v-model.number="doc.canvas.timestampX" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-c-ts-y">Timestamp Y</label>
+                        <input id="wm-c-ts-y" v-model.number="doc.canvas.timestampY" type="number" class="wm-input wm-tabular" @change="emit('commit')" />
+                    </div>
+                </div>
+                <div class="wm-row">
+                    <div>
+                        <label class="wm-label" for="wm-c-ts-size">Size (px)</label>
+                        <input id="wm-c-ts-size" v-model.number="doc.canvas.timestampFontSize" type="number" min="6" max="48" class="wm-input wm-tabular" @change="emit('commit')" />
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-c-ts-color">Color</label>
+                        <input id="wm-c-ts-color" v-model="doc.canvas.timestampColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
+                    </div>
+                </div>
             </div>
 
             <div class="wm-row wm-field">

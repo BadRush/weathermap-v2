@@ -35,7 +35,9 @@ final readonly class CanvasConfig
             backgroundAssetId: isset($data['backgroundAssetId']) && is_numeric($data['backgroundAssetId'])
                 ? (int) $data['backgroundAssetId']
                 : null,
-            title: is_string($data['title'] ?? null) ? $data['title'] : 'Network Weathermap',
+            title: array_key_exists('title', $data)
+                ? (is_string($data['title']) ? $data['title'] : '')
+                : 'Network Weathermap',
             titleX: (int) ($data['titleX'] ?? 20),
             titleY: (int) ($data['titleY'] ?? 28),
             titleFontSize: max(6, min(72, (int) ($data['titleFontSize'] ?? 18))),

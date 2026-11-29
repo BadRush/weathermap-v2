@@ -28,6 +28,12 @@ final class DocumentValidator
             if (isset($data['canvas']['bgColor']) && ! self::isValidColor($data['canvas']['bgColor'])) {
                 $errors[] = 'canvas.bgColor must be a valid hex color (#RGB or #RRGGBB).';
             }
+            if (isset($data['canvas']['titleColor']) && ! self::isValidColor($data['canvas']['titleColor'])) {
+                $errors[] = 'canvas.titleColor must be a valid hex color (#RGB or #RRGGBB).';
+            }
+            if (isset($data['canvas']['timestampColor']) && ! self::isValidColor($data['canvas']['timestampColor'])) {
+                $errors[] = 'canvas.timestampColor must be a valid hex color (#RGB or #RRGGBB).';
+            }
         }
 
         $nodeIds = [];

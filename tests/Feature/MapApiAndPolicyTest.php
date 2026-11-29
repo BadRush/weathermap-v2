@@ -140,4 +140,26 @@ final class MapApiAndPolicyTest extends TestCase
             'document' => $badDoc,
         ])->assertUnprocessable();
     }
+
+    public function test_clearing_canvas_title_persists_as_empty_string_through_api_save(): void
+    {
+        $admin = $this->makeUser('Admin', roles: ['admin']);
+
+        $mapId = (int) $this->actingAs($admin)->postJson('/weathermap/api/maps', [
+            'name' => 'Clearable Title Map',
+        ])->assertCreated()->json('map.id');
+
+        $doc = MapDocument::empty('Clearable Title Map')->toArray();
+        $doc['canvas']['title'] = '';
+
+        $this->actingAs($admin)->putJson("/weathermap/api/maps/{$mapId}", [
+            'revision' => 1,
+            'document' => $doc,
+        ])->assertOk()->assertJsonPath('map.document.canvas.title', '');
+
+        $this->actingAs($admin)
+            ->getJson("/weathermap/api/maps/{$mapId}/scene?fresh=1")
+            ->assertOk()
+            ->assertJsonPath('scene.canvas.title', '');
+    }
 }

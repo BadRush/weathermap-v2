@@ -1,4 +1,4 @@
-import type { LinkDef, NodeDef, Point, ScaleDef } from './types';
+import type { AnnotationDef, LinkDef, NodeDef, Point, ScaleDef } from './types';
 
 export interface Vector {
     dx: number;
@@ -685,4 +685,121 @@ export function formatBits(bps: number): string {
     if (abs >= 1e6) return `${sign}${trim(abs / 1e6)}M`;
     if (abs >= 1e3) return `${sign}${trim(abs / 1e3)}K`;
     return `${sign}${Math.round(abs)}`;
+}
+
+export interface GroupDragSnapshot {
+    anchorInitial: Point;
+    nodes: Record<string, Point>;
+    annotations: Record<string, Point>;
+    linkVias: Record<string, Point[]>;
+}
+
+export function computeGroupMoveDelta(
+    anchorOrigin: Point,
+    rawDx: number,
+    rawDy: number,
+    snapToGrid: boolean,
+    gridSize: number,
+): Point {
+    if (!snapToGrid) {
+        return {
+            x: Math.round(rawDx),
+            y: Math.round(rawDy),
+        };
+    }
+    const step = gridSize > 0 ? gridSize : 20;
+    const snappedX = Math.round((anchorOrigin.x + rawDx) / step) * step;
+    const snappedY = Math.round((anchorOrigin.y + rawDy) / step) * step;
+    return {
+        x: snappedX - anchorOrigin.x,
+        y: snappedY - anchorOrigin.y,
+    };
+}
+
+export function captureGroupDragSnapshot(
+    nodes: NodeDef[],
+    links: LinkDef[],
+    annotations: AnnotationDef[],
+    selectedNodeIds: ReadonlyArray<string>,
+    selectedAnnotationIds: ReadonlyArray<string>,
+    anchorInitial: Point,
+): GroupDragSnapshot {
+    const nodeSet = new Set(selectedNodeIds);
+    const annSet = new Set(selectedAnnotationIds);
+
+    const nodePositions: Record<string, Point> = {};
+    for (const node of nodes) {
+        if (nodeSet.has(node.id)) {
+            nodePositions[node.id] = { x: node.x, y: node.y };
+        }
+    }
+
+    const annotationPositions: Record<string, Point> = {};
+    for (const ann of annotations) {
+        if (annSet.has(ann.id)) {
+            annotationPositions[ann.id] = { x: ann.x, y: ann.y };
+        }
+    }
+
+    const linkVias: Record<string, Point[]> = {};
+    for (const link of links) {
+        if (link.via.length > 0 && nodeSet.has(link.a.nodeId) && nodeSet.has(link.b.nodeId)) {
+            linkVias[link.id] = link.via.map((vp) => ({ x: vp.x, y: vp.y }));
+        }
+    }
+
+    return {
+        anchorInitial: { x: anchorInitial.x, y: anchorInitial.y },
+        nodes: nodePositions,
+        annotations: annotationPositions,
+        linkVias,
+    };
+}
+
+export function applyGroupTranslation(
+    nodes: NodeDef[],
+    links: LinkDef[],
+    annotations: AnnotationDef[],
+    snapshot: GroupDragSnapshot,
+    delta: Point,
+): void {
+    for (const node of nodes) {
+        const orig = snapshot.nodes[node.id];
+        if (orig) {
+            node.x = Math.round(orig.x + delta.x);
+            node.y = Math.round(orig.y + delta.y);
+        }
+    }
+
+    for (const link of links) {
+        const origVias = snapshot.linkVias[link.id];
+        if (origVias && origVias.length === link.via.length) {
+            for (let i = 0; i < origVias.length; i++) {
+                link.via[i]!.x = Math.round(origVias[i]!.x + delta.x);
+                link.via[i]!.y = Math.round(origVias[i]!.y + delta.y);
+            }
+        }
+    }
+
+    for (const ann of annotations) {
+        const orig = snapshot.annotations[ann.id];
+        if (orig) {
+            ann.x = Math.round(orig.x + delta.x);
+            ann.y = Math.round(orig.y + delta.y);
+        }
+    }
+}
+
+export function selectItemsInMarquee(
+    nodes: NodeDef[],
+    annotations: AnnotationDef[],
+    bounds: { minX: number; maxX: number; minY: number; maxY: number },
+): { nodeIds: string[]; annotationIds: string[] } {
+    const nodeIds = nodes
+        .filter((n) => n.x >= bounds.minX && n.x <= bounds.maxX && n.y >= bounds.minY && n.y <= bounds.maxY)
+        .map((n) => n.id);
+    const annotationIds = annotations
+        .filter((a) => a.x >= bounds.minX && a.x <= bounds.maxX && a.y >= bounds.minY && a.y <= bounds.maxY)
+        .map((a) => a.id);
+    return { nodeIds, annotationIds };
 }
