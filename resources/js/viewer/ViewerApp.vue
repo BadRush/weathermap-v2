@@ -69,10 +69,22 @@ function handleHoverLink(payload: { link: SceneLink; event: MouseEvent } | null)
         return;
     }
     hoveredNode.value = null;
+    const link = payload.link;
+    const memberCount = link.members?.length ?? 0;
+    const visibleMembers = memberCount >= 2 ? Math.min(8, memberCount) : 0;
+    const hasGraph = Boolean(link.graphUrl) && !graphFailed.value[link.id];
+    const estW = 380;
+    const estH =
+        140 +
+        (link.staticBadge && (link.staticBadge.text || link.staticBadge.iconAssetUrl) ? 34 : 0) +
+        (link.isDown || link.isPartialDown || link.isStale ? 26 : 0) +
+        (visibleMembers > 0 ? 28 + visibleMembers * 18 + (memberCount > 8 ? 18 : 0) : 0) +
+        (hasGraph ? 124 : 0);
+
     hoveredLink.value = {
-        link: payload.link,
-        x: Math.min(window.innerWidth - 360, payload.event.clientX + 16),
-        y: Math.min(window.innerHeight - 260, payload.event.clientY + 16),
+        link,
+        x: Math.max(8, Math.min(window.innerWidth - estW - 8, payload.event.clientX + 16)),
+        y: Math.max(8, Math.min(window.innerHeight - estH - 8, payload.event.clientY + 16)),
     };
 }
 
@@ -82,10 +94,13 @@ function handleHoverNode(payload: { node: SceneNode; event: MouseEvent } | null)
         return;
     }
     hoveredLink.value = null;
+    const hasHealth = Boolean(payload.node.deviceHealth);
+    const estW = hasHealth ? 340 : 280;
+    const estH = hasHealth ? 220 : 140;
     hoveredNode.value = {
         node: payload.node,
-        x: Math.min(window.innerWidth - 280, payload.event.clientX + 16),
-        y: Math.min(window.innerHeight - 140, payload.event.clientY + 16),
+        x: Math.max(8, Math.min(window.innerWidth - estW - 8, payload.event.clientX + 16)),
+        y: Math.max(8, Math.min(window.innerHeight - estH - 8, payload.event.clientY + 16)),
     };
 }
 
@@ -228,13 +243,40 @@ onBeforeUnmount(() => {
                     <template v-if="hoveredLink.link.inArrow.percent !== null">({{ hoveredLink.link.inArrow.percent }}%)</template>
                 </strong>
                 <span style="color: var(--wm-muted)">Capacity</span>
-                <span>{{ hoveredLink.link.outArrow.capacityFormatted }}</span>
+                <span>
+                    {{ hoveredLink.link.outArrow.capacityFormatted }}
+                    <template v-if="hoveredLink.link.isPartialDown && hoveredLink.link.configuredCapacityFormatted">
+                        (of {{ hoveredLink.link.configuredCapacityFormatted }})
+                    </template>
+                </span>
             </div>
             <div v-if="hoveredLink.link.isDown" style="color: #fca5a5; font-weight: 700; margin-top: 6px">
                 Status: PORT / DEVICE DOWN
             </div>
+            <div v-else-if="hoveredLink.link.isPartialDown" style="color: #fcd34d; font-weight: 700; margin-top: 6px">
+                Status: DEGRADED LAG ({{ hoveredLink.link.memberUp }}/{{ hoveredLink.link.memberTotal }} UP)
+            </div>
             <div v-else-if="hoveredLink.link.isStale" style="color: #fde68a; margin-top: 6px">
                 Status: Data stale or unavailable
+            </div>
+            <div
+                v-if="hoveredLink.link.members && hoveredLink.link.members.length >= 2"
+                style="margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--wm-border); font-size: 11px"
+            >
+                <div style="color: var(--wm-muted); font-weight: 700; margin-bottom: 3px">Bundle Members</div>
+                <div
+                    v-for="(m, mIdx) in hoveredLink.link.members.slice(0, 8)"
+                    :key="mIdx"
+                    style="display: flex; justify-content: space-between; gap: 10px"
+                >
+                    <span>{{ m.isDown ? '✕' : '✓' }} {{ m.label }}</span>
+                    <span :style="{ color: m.isDown ? '#fca5a5' : m.isStale ? '#fde68a' : '#86efac', fontWeight: 700 }">
+                        {{ m.isDown ? 'DOWN' : m.isStale ? 'STALE' : 'UP' }}{{ m.capacityFormatted ? ` · ${m.capacityFormatted}` : '' }}
+                    </span>
+                </div>
+                <div v-if="hoveredLink.link.members.length > 8" style="color: var(--wm-muted); margin-top: 2px">
+                    +{{ hoveredLink.link.members.length - 8 }} more members
+                </div>
             </div>
             <img
                 v-if="hoveredLink.link.graphUrl && !graphFailed[hoveredLink.link.id]"
@@ -254,14 +296,65 @@ onBeforeUnmount(() => {
             :style="{ left: `${hoveredNode.x}px`, top: `${hoveredNode.y}px` }"
             role="status"
         >
-            <div style="font-weight: 700; font-size: 13px">{{ hoveredNode.node.label || hoveredNode.node.id }}</div>
-            <div v-if="hoveredNode.node.deviceId" style="color: var(--wm-muted); margin-top: 4px">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
+                <span style="font-weight: 700; font-size: 13px">{{ hoveredNode.node.label || hoveredNode.node.id }}</span>
+                <span
+                    v-if="hoveredNode.node.deviceHealth"
+                    class="wm-badge"
+                    :style="{
+                        background:
+                            hoveredNode.node.deviceHealth.state === 'up'
+                                ? '#14532d'
+                                : hoveredNode.node.deviceHealth.state === 'down'
+                                  ? '#dc2626'
+                                  : '#334155',
+                        color:
+                            hoveredNode.node.deviceHealth.state === 'up'
+                                ? '#bbf7d0'
+                                : hoveredNode.node.deviceHealth.state === 'down'
+                                  ? '#ffffff'
+                                  : '#cbd5e1',
+                        fontWeight: 700,
+                    }"
+                >
+                    {{
+                        hoveredNode.node.deviceHealth.state === 'up'
+                            ? 'UP'
+                            : hoveredNode.node.deviceHealth.state === 'down'
+                              ? hoveredNode.node.deviceHealth.statusReason
+                                  ? `DOWN (${hoveredNode.node.deviceHealth.statusReason})`
+                                  : 'DOWN'
+                              : hoveredNode.node.deviceHealth.state === 'disabled'
+                                ? 'DISABLED'
+                                : 'IGNORED'
+                    }}
+                </span>
+            </div>
+            <div v-if="hoveredNode.node.deviceHealth" class="wm-tt-grid" style="margin-top: 6px; font-size: 12px">
+                <template v-if="hoveredNode.node.deviceHealth.hostname">
+                    <span style="color: var(--wm-muted)">Hostname</span>
+                    <strong>{{ hoveredNode.node.deviceHealth.hostname }}</strong>
+                </template>
+                <template v-if="hoveredNode.node.deviceHealth.ip">
+                    <span style="color: var(--wm-muted)">IP</span>
+                    <strong>{{ hoveredNode.node.deviceHealth.ip }}</strong>
+                </template>
+                <template v-if="hoveredNode.node.deviceHealth.os">
+                    <span style="color: var(--wm-muted)">OS</span>
+                    <span>{{ hoveredNode.node.deviceHealth.os }}</span>
+                </template>
+                <template v-if="hoveredNode.node.deviceHealth.state === 'up' && hoveredNode.node.deviceHealth.uptimeFormatted">
+                    <span style="color: var(--wm-muted)">Uptime</span>
+                    <strong>{{ hoveredNode.node.deviceHealth.uptimeFormatted }}</strong>
+                </template>
+            </div>
+            <div v-else-if="hoveredNode.node.deviceId" style="color: var(--wm-muted); margin-top: 4px">
                 LibreNMS Device #{{ hoveredNode.node.deviceId }}
             </div>
             <div v-if="hoveredNode.node.percent !== null" style="margin-top: 4px">
                 Load: <strong>{{ hoveredNode.node.percent }}%</strong>
             </div>
-            <div v-if="hoveredNode.node.infoUrl" style="color: var(--wm-primary); margin-top: 4px">
+            <div v-if="hoveredNode.node.infoUrl" style="color: var(--wm-primary); margin-top: 6px">
                 Click to inspect
             </div>
         </div>

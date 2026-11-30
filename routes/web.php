@@ -44,6 +44,9 @@ Route::middleware(['web', 'auth'])->prefix('weathermap')->name('weathermap.')->g
         Route::get('/lookup/ports', [LookupController::class, 'ports'])
             ->middleware('throttle:60,1')
             ->name('lookup.ports');
+        Route::get('/lookup/neighbors', [LookupController::class, 'neighbors'])
+            ->middleware('throttle:60,1')
+            ->name('lookup.neighbors');
         Route::get('/lookup/subjects', [LookupController::class, 'subjects'])
             ->middleware('throttle:30,1')
             ->name('lookup.subjects');

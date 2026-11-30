@@ -7,6 +7,8 @@ namespace BadRush\Weathermap;
 use BadRush\Weathermap\Console\ImportCommand;
 use BadRush\Weathermap\Console\RenderCommand;
 use BadRush\Weathermap\Console\SyncAssetsCommand;
+use BadRush\Weathermap\Data\DeviceRepositoryInterface;
+use BadRush\Weathermap\Data\LibreNmsDeviceRepository;
 use BadRush\Weathermap\Data\LibreNmsPortRepository;
 use BadRush\Weathermap\Data\PortDbSource;
 use BadRush\Weathermap\Data\PortRepositoryInterface;
@@ -39,6 +41,7 @@ class WeathermapServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/weathermap.php', 'weathermap');
 
         $this->app->singleton(PortRepositoryInterface::class, LibreNmsPortRepository::class);
+        $this->app->singleton(DeviceRepositoryInterface::class, LibreNmsDeviceRepository::class);
         $this->app->singleton(WeathermapMapPolicy::class);
         $this->app->singleton(GdRenderer::class, static fn (): GdRenderer => new GdRenderer);
         $this->app->singleton(ConfImporter::class);
@@ -58,7 +61,14 @@ class WeathermapServiceProvider extends ServiceProvider
             ]);
         });
 
-        $this->app->singleton(SceneBuilder::class);
+        $this->app->singleton(SceneBuilder::class, function ($app): SceneBuilder {
+            /** @var TargetResolver $resolver */
+            $resolver = $app->make(TargetResolver::class);
+            /** @var DeviceRepositoryInterface $devices */
+            $devices = $app->make(DeviceRepositoryInterface::class);
+
+            return new SceneBuilder($resolver, null, $devices);
+        });
         $this->app->singleton(MapRendererService::class);
         $this->app->singleton(AssetStorageService::class);
     }

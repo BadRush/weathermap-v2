@@ -1,6 +1,7 @@
 import { createApp, h, nextTick } from 'vue';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import SceneSvg from '../../resources/js/components/SceneSvg.vue';
+import ViewerApp from '../../resources/js/viewer/ViewerApp.vue';
 import { computeFitZoom, layoutAnnotation, layoutStaticBadge } from '../../resources/js/shared/layout';
 import type { Scene } from '../../resources/js/shared/types';
 
@@ -286,6 +287,246 @@ describe('SceneSvg Sizing & Static Label Rendering', () => {
         expect(container.querySelector('[data-testid="node-label-pill"]')).not.toBeNull();
         expect(container.querySelector('[data-testid="link-bundle-marker"]')).not.toBeNull();
         expect(container.textContent).toContain('×2');
+
+        app.unmount();
+        container.remove();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('renders live device health dot/halo/badges, degraded LAG 1/2 UP pill, and rich ViewerApp hover tooltips', async () => {
+        const scene = makeSampleScene();
+        scene.nodes.push(
+            {
+                id: 'rtr-up',
+                label: 'RTR-CORE-01',
+                x: 160,
+                y: 200,
+                iconType: 'builtin',
+                iconAssetId: null,
+                iconAssetUrl: '/weathermap/assets/icons/router.png',
+                builtinIcon: 'router',
+                deviceOsIcon: null,
+                iconWidth: 48,
+                iconHeight: 48,
+                autoWidth: true,
+                deviceId: 1,
+                labelPos: { x: 160, y: 236 },
+                labelFontSize: 11,
+                labelColor: '#f8fafc',
+                showLabelPill: true,
+                labelBgColor: '#0f172a',
+                labelBorderColor: '#38bdf8',
+                bgColor: '#1e293b',
+                outlineColor: '#64748b',
+                zOrder: 600,
+                infoUrl: '/device/device=1/',
+                value: null,
+                percent: null,
+                isDown: false,
+                isStale: false,
+                deviceHealth: {
+                    state: 'up',
+                    hostname: 'rtr-core-01.isp.id',
+                    sysName: 'rtr-core-01',
+                    ip: '10.255.0.1',
+                    os: 'iosxr',
+                    statusReason: '',
+                    uptimeSeconds: 12_301_140,
+                    uptimeFormatted: '142d 8h 59m',
+                },
+                statusDot: 'up',
+                statusHalo: null,
+                statusBadge: null,
+            },
+            {
+                id: 'fw-down',
+                label: 'FW-EDGE-01',
+                x: 420,
+                y: 200,
+                iconType: 'builtin',
+                iconAssetId: null,
+                iconAssetUrl: '/weathermap/assets/icons/firewall.png',
+                builtinIcon: 'firewall',
+                deviceOsIcon: null,
+                iconWidth: 48,
+                iconHeight: 48,
+                autoWidth: true,
+                deviceId: 2,
+                labelPos: { x: 420, y: 236 },
+                labelFontSize: 11,
+                labelColor: '#f8fafc',
+                showLabelPill: true,
+                labelBgColor: '#0f172a',
+                labelBorderColor: '#ef4444',
+                bgColor: '#1e293b',
+                outlineColor: '#ef4444',
+                zOrder: 600,
+                infoUrl: '/device/device=2/',
+                value: null,
+                percent: null,
+                isDown: true,
+                isStale: false,
+                deviceHealth: {
+                    state: 'down',
+                    hostname: 'fw-edge-01.isp.id',
+                    sysName: 'fw-edge-01',
+                    ip: '10.255.8.254',
+                    os: 'fortios',
+                    statusReason: 'icmp',
+                    uptimeSeconds: 0,
+                    uptimeFormatted: null,
+                },
+                statusDot: null,
+                statusHalo: 'down',
+                statusBadge: 'DOWN',
+            },
+            {
+                id: 'sw-disabled',
+                label: 'SW-MAINT-01',
+                x: 680,
+                y: 200,
+                iconType: 'shape:box',
+                iconAssetId: null,
+                iconAssetUrl: null,
+                builtinIcon: null,
+                deviceOsIcon: null,
+                iconWidth: 110,
+                iconHeight: 38,
+                autoWidth: true,
+                deviceId: 3,
+                labelPos: { x: 680, y: 200 },
+                labelFontSize: 11,
+                labelColor: '#f8fafc',
+                showLabelPill: false,
+                labelBgColor: '#0f172a',
+                labelBorderColor: '#334155',
+                bgColor: '#1e293b',
+                outlineColor: '#475569',
+                zOrder: 600,
+                infoUrl: '/device/device=3/',
+                value: null,
+                percent: null,
+                isDown: false,
+                isStale: false,
+                deviceHealth: {
+                    state: 'disabled',
+                    hostname: 'sw-maint-01',
+                    sysName: 'sw-maint-01',
+                    ip: '10.255.99.10',
+                    os: 'nxos',
+                    statusReason: '',
+                    uptimeSeconds: null,
+                    uptimeFormatted: null,
+                },
+                statusDot: null,
+                statusHalo: null,
+                statusBadge: 'DISABLED',
+            },
+        );
+
+        Object.assign(scene.links[0]!, {
+            isPartialDown: true,
+            memberUp: 1,
+            memberTotal: 2,
+            configuredCapacityFormatted: '20Gbps',
+            degradedBadge: {
+                text: '1/2 UP',
+                pos: { x: 300, y: 174 },
+            },
+            members: [
+                { label: 'rtr-core-01 - Te0/0/1', isDown: false, isStale: false, capacityFormatted: '10Gbps' },
+                { label: 'rtr-core-01 - Te0/0/2', isDown: true, isStale: false, capacityFormatted: '10Gbps' },
+            ],
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response(JSON.stringify({ scene }), { status: 200, headers: { 'Content-Type': 'application/json' } })),
+        );
+
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const app = createApp({
+            render: () => h(ViewerApp, { mapId: 1, mapName: 'Core Live', canEdit: false }),
+        });
+        app.mount(container);
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        await nextTick();
+
+        // 1. SVG badges rendered
+        expect(container.querySelector('[data-testid="node-status-dot"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="node-status-halo"]')).not.toBeNull();
+        const nodeBadges = Array.from(container.querySelectorAll('[data-testid="node-status-badge"]')).map((el) =>
+            el.textContent?.trim(),
+        );
+        expect(nodeBadges).toEqual(['DOWN', 'DISABLED']);
+        expect(container.querySelector('[data-testid="link-degraded-badge"]')?.textContent?.trim()).toBe('1/2 UP');
+
+        // 2. Hover DOWN node -> rich tooltip shows DOWN (icmp), IP, OS
+        const nodeGroups = container.querySelectorAll<SVGGElement>('g[data-scene-node-id]');
+        const fwGroup = Array.from(nodeGroups).find((g) => g.getAttribute('data-scene-node-id') === 'fw-down')!;
+        fwGroup.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 200, clientY: 200 }));
+        await nextTick();
+        expect(container.querySelector('.wm-tooltip')?.textContent).toContain('DOWN (icmp)');
+        expect(container.querySelector('.wm-tooltip')?.textContent).toContain('10.255.8.254');
+        expect(container.querySelector('.wm-tooltip')?.textContent).toContain('fortios');
+
+        // 3. Hover UP node -> rich tooltip shows uptime
+        const upGroup = Array.from(nodeGroups).find((g) => g.getAttribute('data-scene-node-id') === 'rtr-up')!;
+        upGroup.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 150, clientY: 150 }));
+        await nextTick();
+        expect(container.querySelector('.wm-tooltip')?.textContent).toContain('142d 8h 59m');
+
+        // 4. Hover degraded LAG link -> tooltip shows DEGRADED LAG (1/2 UP) + member list
+        const linkGroup = container.querySelector<SVGGElement>('g[data-scene-link-id="link-1"]')!;
+        linkGroup.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 250, clientY: 200 }));
+        await nextTick();
+        const linkTooltip = container.querySelector('.wm-tooltip')?.textContent ?? '';
+        expect(linkTooltip).toContain('DEGRADED LAG');
+        expect(linkTooltip).toContain('1/2 UP');
+        expect(linkTooltip).toContain('Te0/0/1');
+        expect(linkTooltip).toContain('Te0/0/2');
+
+        // 5. Dynamic tooltip clamping + 8-row member cap prevents off-screen overflow near bottom-right viewport
+        Object.defineProperty(window, 'innerWidth', { value: 900, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true });
+        scene.links[0]!.members = Array.from({ length: 12 }, (_, idx) => ({
+            label: `rtr-core-01 - Te0/0/${idx + 1}`,
+            isDown: idx >= 10,
+            isStale: false,
+            capacityFormatted: '10Gbps',
+        }));
+        scene.links[0]!.graphUrl = '/graph.php?id=1';
+
+        const refreshBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Refresh')!;
+        refreshBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        await nextTick();
+
+        const refreshedLinkGroup = container.querySelector<SVGGElement>('g[data-scene-link-id="link-1"]')!;
+        refreshedLinkGroup.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 880, clientY: 580 }));
+        await nextTick();
+        const clampedLinkEl = container.querySelector<HTMLElement>('.wm-tooltip')!;
+        expect(Number.parseInt(clampedLinkEl.style.left, 10)).toBeGreaterThanOrEqual(8);
+        expect(Number.parseInt(clampedLinkEl.style.left, 10)).toBeLessThanOrEqual(520);
+        expect(Number.parseInt(clampedLinkEl.style.top, 10)).toBeGreaterThanOrEqual(8);
+        expect(Number.parseInt(clampedLinkEl.style.top, 10)).toBeLessThanOrEqual(240);
+        expect(clampedLinkEl.textContent).toContain('+4 more');
+
+        const refreshedFwGroup = Array.from(container.querySelectorAll<SVGGElement>('g[data-scene-node-id]')).find(
+            (g) => g.getAttribute('data-scene-node-id') === 'fw-down',
+        )!;
+        refreshedFwGroup.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 880, clientY: 580 }));
+        await nextTick();
+        const clampedNodeEl = container.querySelector<HTMLElement>('.wm-tooltip')!;
+        expect(Number.parseInt(clampedNodeEl.style.top, 10)).toBeGreaterThanOrEqual(8);
+        expect(Number.parseInt(clampedNodeEl.style.top, 10)).toBeLessThanOrEqual(380);
 
         app.unmount();
         container.remove();

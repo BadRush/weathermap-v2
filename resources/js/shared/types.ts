@@ -243,6 +243,29 @@ export interface SceneBundleMarker {
     memberPos: Point | null;
 }
 
+export interface SceneDegradedBadge {
+    text: string;
+    pos: Point;
+}
+
+export interface SceneLinkMember {
+    label: string;
+    isDown: boolean;
+    isStale: boolean;
+    capacityFormatted: string | null;
+}
+
+export interface SceneNodeDeviceHealth {
+    state: 'up' | 'down' | 'disabled' | 'ignored-down';
+    hostname: string;
+    sysName: string;
+    ip: string | null;
+    os: string;
+    statusReason: string;
+    uptimeSeconds: number | null;
+    uptimeFormatted: string | null;
+}
+
 export interface SceneLink {
     id: string;
     nodeA: string;
@@ -260,6 +283,12 @@ export interface SceneLink {
     outCommentPos?: Point | null;
     staticBadge?: SceneStaticBadge | null;
     bundleMarker?: SceneBundleMarker | null;
+    isPartialDown?: boolean;
+    memberUp?: number;
+    memberTotal?: number;
+    configuredCapacityFormatted?: string | null;
+    degradedBadge?: SceneDegradedBadge | null;
+    members?: SceneLinkMember[];
     isDown: boolean;
     isStale: boolean;
     dataTimestamp: number | null;
@@ -299,6 +328,10 @@ export interface SceneNode {
     percent: number | null;
     isDown: boolean;
     isStale: boolean;
+    deviceHealth?: SceneNodeDeviceHealth | null;
+    statusDot?: 'up' | null;
+    statusHalo?: 'down' | null;
+    statusBadge?: 'DOWN' | 'DISABLED' | null;
 }
 
 export interface SceneLegendStop {
@@ -366,6 +399,17 @@ export interface PortLookupItem {
     ifAlias: string;
     ifSpeed: number;
     ifOperStatus: string;
+}
+
+export interface NeighborLookupItem {
+    port_a_id: number;
+    port_a_name: string;
+    port_a_alias: string;
+    port_b_id: number;
+    port_b_name: string;
+    protocol: string;
+    if_speed: number;
+    is_oper_up: boolean;
 }
 
 export type AssetKind = 'background' | 'icon' | 'vendor';

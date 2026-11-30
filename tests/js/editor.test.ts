@@ -396,7 +396,10 @@ function makeRichDocument(): MapDocument {
     return base;
 }
 
-async function mountEditor(doc: MapDocument): Promise<{
+async function mountEditor(
+    doc: MapDocument,
+    neighborsHandler?: (url: string) => unknown[],
+): Promise<{
     container: HTMLDivElement;
     svg: SVGSVGElement;
     savedPayloads: Array<{ document: MapDocument }>;
@@ -405,7 +408,13 @@ async function mountEditor(doc: MapDocument): Promise<{
     const savedPayloads: Array<{ document: MapDocument }> = [];
     vi.stubGlobal(
         'fetch',
-        vi.fn(async (_url: string, init?: RequestInit) => {
+        vi.fn(async (url: string, init?: RequestInit) => {
+            if (typeof url === 'string' && url.includes('/weathermap/api/lookup/neighbors')) {
+                return new Response(
+                    JSON.stringify({ neighbors: neighborsHandler ? neighborsHandler(url) : [] }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                );
+            }
             if (init?.method === 'PUT' && typeof init.body === 'string') {
                 const body = JSON.parse(init.body) as { document: MapDocument };
                 savedPayloads.push(body);
@@ -774,5 +783,193 @@ describe('EditorApp link defaults, Ctrl+A group move, and interactive title/time
         expect(Math.abs(bendCorners[2]!.y - 100)).toBe(24);
 
         unmount();
+    });
+
+    it('auto-binds a single LLDP neighbor on + Link and offers 1-click Bind All as LACP in PropertyPanel for multi-link neighbors', async () => {
+        const doc = makeRichDocument();
+        doc.nodes[0]!.deviceId = 1;
+        doc.nodes[1]!.deviceId = 2;
+        doc.nodes[2]!.deviceId = 3;
+        doc.links = [];
+
+        const { container, savedPayloads, unmount } = await mountEditor(doc, (url) => {
+            if (url.includes('device_a=1') && url.includes('device_b=2')) {
+                return [
+                    {
+                        port_a_id: 101,
+                        port_a_name: 'Te0/0/1',
+                        port_a_alias: 'To-SW-1',
+                        port_b_id: 201,
+                        port_b_name: 'Eth1/1',
+                        protocol: 'lldp',
+                        if_speed: 10_000_000_000,
+                        is_oper_up: true,
+                    },
+                ];
+            }
+            if (url.includes('device_a=2') && url.includes('device_b=3')) {
+                return [
+                    {
+                        port_a_id: 205,
+                        port_a_name: 'Te1/0/1',
+                        port_a_alias: 'LAG-1',
+                        port_b_id: 305,
+                        port_b_name: 'Eth2/1',
+                        protocol: 'lldp',
+                        if_speed: 10_000_000_000,
+                        is_oper_up: true,
+                    },
+                    {
+                        port_a_id: 206,
+                        port_a_name: 'Te1/0/2',
+                        port_a_alias: 'LAG-2',
+                        port_b_id: 306,
+                        port_b_name: 'Eth2/2',
+                        protocol: 'lldp',
+                        if_speed: 10_000_000_000,
+                        is_oper_up: true,
+                    },
+                ];
+            }
+            return [];
+        });
+
+        // 1. Draw link between n1 (dev 1) and n2 (dev 2) -> 1 LLDP neighbor auto-binds port 101!
+        const addLinkBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === '+ Link')!;
+        addLinkBtn.click();
+        await nextTick();
+        container.querySelector<SVGGElement>('g[data-node-id="n1"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        container.querySelector<SVGGElement>('g[data-node-id="n2"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        await nextTick();
+
+        // 2. Draw link between n2 (dev 2) and n3 (dev 3) -> 2 LLDP neighbors shown in Inspector; click Bind All as LACP!
+        addLinkBtn.click();
+        await nextTick();
+        container.querySelector<SVGGElement>('g[data-node-id="n2"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        container.querySelector<SVGGElement>('g[data-node-id="n3"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        await nextTick();
+
+        const neighborCard = container.querySelector('[data-testid="neighbor-links-card"]');
+        expect(neighborCard).not.toBeNull();
+        expect(neighborCard?.textContent).toContain('Te1/0/1');
+        expect(neighborCard?.textContent).toContain('Te1/0/2');
+
+        const bindLacpBtn = Array.from(neighborCard!.querySelectorAll('button')).find((b) =>
+            b.textContent?.includes('Bind All as LACP'),
+        );
+        expect(bindLacpBtn).toBeDefined();
+        bindLacpBtn!.click();
+        await nextTick();
+
+        const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save')!;
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+
+        const savedDoc = savedPayloads[0]!.document;
+        expect(savedDoc.links).toHaveLength(2);
+        expect(savedDoc.links[0]!.target.terms).toHaveLength(1);
+        expect(savedDoc.links[0]!.target.terms[0]!.portId).toBe(101);
+        expect(savedDoc.links[1]!.target.terms.map((t) => t.portId)).toEqual([205, 206]);
+        expect(savedDoc.links[1]!.bundleStyle).toBe('ring');
+
+        unmount();
+    });
+
+    it('clears stale detected neighbor links immediately while switching to another link with a pending fetch', async () => {
+        const doc = reactive(makeRichDocument());
+        doc.nodes[0]!.deviceId = 1;
+        doc.nodes[1]!.deviceId = 2;
+        doc.nodes[2]!.deviceId = 3;
+
+        const pending: { resolve?: (res: Response) => void } = {};
+        vi.stubGlobal(
+            'fetch',
+            vi.fn((url: string) => {
+                if (url.includes('device_a=1') && url.includes('device_b=2')) {
+                    return Promise.resolve(
+                        new Response(
+                            JSON.stringify({
+                                neighbors: [
+                                    {
+                                        port_a_id: 101,
+                                        port_a_name: 'Te0/0/1-Link1',
+                                        port_a_alias: '',
+                                        port_b_id: 201,
+                                        port_b_name: 'Eth1/1',
+                                        protocol: 'lldp',
+                                        if_speed: 10_000_000_000,
+                                        is_oper_up: true,
+                                    },
+                                ],
+                            }),
+                            { status: 200, headers: { 'Content-Type': 'application/json' } },
+                        ),
+                    );
+                }
+                return new Promise<Response>((resolve) => {
+                    pending.resolve = resolve;
+                });
+            }),
+        );
+
+        const state = reactive({ link: doc.links[0]! });
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const app = createApp({
+            render: () =>
+                h(PropertyPanel, {
+                    doc,
+                    selectedNode: null,
+                    selectedLink: state.link,
+                    selectedAnnotation: null,
+                    selectedViaIndex: null,
+                    multiCount: 0,
+                    pngEnabled: true,
+                }),
+        });
+        app.mount(container);
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        await nextTick();
+
+        expect(container.querySelector('[data-testid="neighbor-links-card"]')?.textContent).toContain('Te0/0/1-Link1');
+
+        // Switch immediately to link 2 (n2 <-> n3) while its neighbor fetch is still pending
+        state.link = doc.links[1]!;
+        await nextTick();
+        await nextTick();
+
+        expect(container.querySelector('[data-testid="neighbor-links-card"]')).toBeNull();
+
+        // Resolve link 2's fetch -> card reappears with link 2's port
+        pending.resolve?.(
+            new Response(
+                JSON.stringify({
+                    neighbors: [
+                        {
+                            port_a_id: 205,
+                            port_a_name: 'Te1/0/5-Link2',
+                            port_a_alias: '',
+                            port_b_id: 305,
+                            port_b_name: 'Eth2/5',
+                            protocol: 'lldp',
+                            if_speed: 10_000_000_000,
+                            is_oper_up: true,
+                        },
+                    ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        );
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        expect(container.querySelector('[data-testid="neighbor-links-card"]')?.textContent).toContain('Te1/0/5-Link2');
+
+        app.unmount();
+        container.remove();
     });
 });

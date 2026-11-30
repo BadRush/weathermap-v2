@@ -163,6 +163,7 @@ function onAnnotationClick(ann: SceneAnnotation): void {
         <!-- Links -->
         <g v-for="link in scene.links" :key="link.id" class="wm-link-group">
             <g
+                :data-scene-link-id="link.id"
                 :style="{ cursor: link.infoUrl ? 'pointer' : 'default' }"
                 @mouseenter="emit('hover-link', { link, event: $event })"
                 @mousemove="emit('hover-link', { link, event: $event })"
@@ -263,6 +264,32 @@ function onAnnotationClick(ann: SceneAnnotation): void {
                             {{ link.bundleMarker.memberText }}
                         </text>
                     </g>
+                </g>
+
+                <!-- Partial-Down LAG Degraded Badge (e.g. 1/2 UP) -->
+                <g v-if="link.degradedBadge && link.degradedBadge.text" data-testid="link-degraded-badge">
+                    <rect
+                        :x="link.degradedBadge.pos.x - approxLabelWidth(link.degradedBadge.text, Math.max(7, link.bwFontSize - 1)) / 2"
+                        :y="link.degradedBadge.pos.y - (Math.max(7, link.bwFontSize - 1) + 6) / 2"
+                        :width="approxLabelWidth(link.degradedBadge.text, Math.max(7, link.bwFontSize - 1))"
+                        :height="Math.max(7, link.bwFontSize - 1) + 6"
+                        rx="4"
+                        fill="#78350f"
+                        stroke="#f59e0b"
+                        stroke-width="1.2"
+                    />
+                    <text
+                        :x="link.degradedBadge.pos.x"
+                        :y="link.degradedBadge.pos.y"
+                        text-anchor="middle"
+                        dominant-baseline="central"
+                        :font-size="Math.max(7, link.bwFontSize - 1)"
+                        font-weight="700"
+                        fill="#fef3c7"
+                        font-family="WeathermapSans, sans-serif"
+                    >
+                        {{ link.degradedBadge.text }}
+                    </text>
                 </g>
 
                 <!-- Outbound bandwidth label pill -->
@@ -413,12 +440,26 @@ function onAnnotationClick(ann: SceneAnnotation): void {
         <g
             v-for="node in scene.nodes"
             :key="node.id"
+            :data-scene-node-id="node.id"
             :style="{ cursor: node.infoUrl ? 'pointer' : 'default' }"
             @mouseenter="emit('hover-node', { node, event: $event })"
             @mousemove="emit('hover-node', { node, event: $event })"
             @mouseleave="emit('hover-node', null)"
             @click="openUrl(node.infoUrl)"
         >
+            <rect
+                v-if="node.statusHalo === 'down'"
+                data-testid="node-status-halo"
+                :x="node.x - node.iconWidth / 2 - 3"
+                :y="node.y - node.iconHeight / 2 - 3"
+                :width="node.iconWidth + 6"
+                :height="node.iconHeight + 6"
+                rx="8"
+                fill="rgba(239, 68, 68, 0.16)"
+                stroke="#ef4444"
+                stroke-width="2"
+                stroke-dasharray="5 3"
+            />
             <image
                 v-if="(node.iconType === 'asset' || node.iconType === 'builtin' || node.iconType === 'device-os') && node.iconAssetUrl"
                 :href="node.iconAssetUrl"
@@ -475,6 +516,42 @@ function onAnnotationClick(ann: SceneAnnotation): void {
             >
                 {{ node.label }}
             </text>
+
+            <!-- Live LibreNMS Device Status Corner Badge (DOWN / DISABLED) or UP Dot -->
+            <g v-if="node.statusBadge === 'DOWN' || node.statusBadge === 'DISABLED'" data-testid="node-status-badge">
+                <rect
+                    :x="node.x + node.iconWidth / 2 - 4 - approxLabelWidth(node.statusBadge, 7) / 2"
+                    :y="node.y - node.iconHeight / 2 - 2 - 7"
+                    :width="approxLabelWidth(node.statusBadge, 7)"
+                    height="14"
+                    rx="4"
+                    :fill="node.statusBadge === 'DOWN' ? '#dc2626' : '#334155'"
+                    :stroke="node.statusBadge === 'DOWN' ? '#fca5a5' : '#64748b'"
+                    stroke-width="1"
+                />
+                <text
+                    :x="node.x + node.iconWidth / 2 - 4"
+                    :y="node.y - node.iconHeight / 2 - 2"
+                    text-anchor="middle"
+                    dominant-baseline="central"
+                    font-size="7"
+                    font-weight="700"
+                    :fill="node.statusBadge === 'DOWN' ? '#ffffff' : '#cbd5e1'"
+                    font-family="WeathermapSans, sans-serif"
+                >
+                    {{ node.statusBadge }}
+                </text>
+            </g>
+            <circle
+                v-else-if="node.statusDot === 'up'"
+                data-testid="node-status-dot"
+                :cx="node.x + node.iconWidth / 2 - 2"
+                :cy="node.y - node.iconHeight / 2 + 2"
+                r="4"
+                fill="#22c55e"
+                stroke="#0f172a"
+                stroke-width="1.5"
+            />
         </g>
 
         <!-- Free-Floating Static Labels (Annotations) -->

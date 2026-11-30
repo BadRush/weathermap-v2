@@ -31,13 +31,20 @@ final class TargetResolver
 
         $totalIn = 0.0;
         $totalOut = 0.0;
-        $totalCapIn = 0.0;
-        $totalCapOut = 0.0;
-        $hasCap = false;
+        $configuredCapIn = 0.0;
+        $configuredCapOut = 0.0;
+        $hasConfiguredCap = false;
+        $activeCapIn = 0.0;
+        $activeCapOut = 0.0;
+        $hasActiveCap = false;
         $hasValid = false;
         $allStale = true;
         $allDown = true;
         $anyTerm = false;
+        $memberTotal = 0;
+        $memberUp = 0;
+        /** @var list<array{label: string, isDown: bool, isStale: bool, capacityBps: ?float}> $members */
+        $members = [];
         $latestTs = null;
         $primaryPortId = null;
         $primaryDeviceId = null;
@@ -49,6 +56,15 @@ final class TargetResolver
             $source = $this->findSource($term);
             if ($source === null) {
                 $errors[] = "Unsupported datasource '{$term->source}'.";
+                if (! $term->negate) {
+                    $memberTotal++;
+                    $members[] = [
+                        'label' => ucfirst($term->source),
+                        'isDown' => true,
+                        'isStale' => true,
+                        'capacityBps' => null,
+                    ];
+                }
 
                 continue;
             }
@@ -65,17 +81,43 @@ final class TargetResolver
                 $errors[] = $reading->error;
             }
 
+            $termCapIn = 0.0;
+            $termCapOut = 0.0;
             if ($reading->capacityInBps !== null && $reading->capacityInBps > 0.0) {
-                $capIn = $term->reverse ? ($reading->capacityOutBps ?? $reading->capacityInBps) : $reading->capacityInBps;
-                $capOut = $term->reverse ? $reading->capacityInBps : ($reading->capacityOutBps ?? $reading->capacityInBps);
-                $totalCapIn += $capIn;
-                $totalCapOut += $capOut;
-                $hasCap = true;
+                $termCapIn = $term->reverse ? ($reading->capacityOutBps ?? $reading->capacityInBps) : $reading->capacityInBps;
+                $termCapOut = $term->reverse ? $reading->capacityInBps : ($reading->capacityOutBps ?? $reading->capacityInBps);
             }
 
-            if (! $reading->isDown) {
-                $allDown = false;
+            if (! $term->negate) {
+                $memberTotal++;
+                $memberHasValue = $reading->inBps !== null || $reading->outBps !== null;
+                if (! $reading->isDown && $memberHasValue) {
+                    $memberUp++;
+                }
+                if ($termCapIn > 0.0 || $termCapOut > 0.0) {
+                    $configuredCapIn += $termCapIn;
+                    $configuredCapOut += $termCapOut;
+                    $hasConfiguredCap = true;
+                    if (! $reading->isDown) {
+                        $activeCapIn += $termCapIn;
+                        $activeCapOut += $termCapOut;
+                        $hasActiveCap = true;
+                    }
+                }
+                $memberLabel = $reading->portLabel
+                    ?? ($term->portId !== null ? "Port #{$term->portId}" : ($term->rrdPath ?? ucfirst($term->source)));
+                $members[] = [
+                    'label' => $memberLabel,
+                    'isDown' => $reading->isDown,
+                    'isStale' => $reading->isStale,
+                    'capacityBps' => $termCapOut > 0.0 ? $termCapOut : ($termCapIn > 0.0 ? $termCapIn : null),
+                ];
+
+                if (! $reading->isDown) {
+                    $allDown = false;
+                }
             }
+
             if (! $reading->isStale) {
                 $allStale = false;
             }
@@ -101,34 +143,54 @@ final class TargetResolver
             $totalOut += $out * $multiplier;
         }
 
+        $isPartialDown = $memberTotal >= 2 && $memberUp > 0 && $memberUp < $memberTotal;
+        $effectiveCapIn = ($isPartialDown && $hasActiveCap && $activeCapIn > 0.0)
+            ? $activeCapIn
+            : ($hasConfiguredCap ? $configuredCapIn : null);
+        $effectiveCapOut = ($isPartialDown && $hasActiveCap && $activeCapOut > 0.0)
+            ? $activeCapOut
+            : ($hasConfiguredCap ? $configuredCapOut : null);
+
         if (! $anyTerm || ! $hasValid) {
             return new DataReading(
                 inBps: null,
                 outBps: null,
-                capacityInBps: $hasCap ? $totalCapIn : null,
-                capacityOutBps: $hasCap ? $totalCapOut : null,
+                capacityInBps: $effectiveCapIn,
+                capacityOutBps: $effectiveCapOut,
                 timestamp: $latestTs,
                 isStale: true,
-                isDown: $anyTerm && $allDown,
+                isDown: $anyTerm && $memberTotal > 0 && $allDown,
                 primaryPortId: $primaryPortId,
                 primaryDeviceId: $primaryDeviceId,
                 portLabel: $portLabel,
                 error: $errors !== [] ? implode('; ', $errors) : null,
+                memberTotal: $memberTotal,
+                memberUp: $memberUp,
+                isPartialDown: false,
+                configuredCapacityInBps: $hasConfiguredCap ? $configuredCapIn : null,
+                configuredCapacityOutBps: $hasConfiguredCap ? $configuredCapOut : null,
+                members: $members,
             );
         }
 
         return new DataReading(
             inBps: max(0.0, $totalIn),
             outBps: max(0.0, $totalOut),
-            capacityInBps: $hasCap ? $totalCapIn : null,
-            capacityOutBps: $hasCap ? $totalCapOut : null,
+            capacityInBps: $effectiveCapIn,
+            capacityOutBps: $effectiveCapOut,
             timestamp: $latestTs ?? $now,
             isStale: $allStale,
-            isDown: $allDown,
+            isDown: $memberTotal > 0 ? $allDown : false,
             primaryPortId: $primaryPortId,
             primaryDeviceId: $primaryDeviceId,
             portLabel: $portLabel,
             error: $errors !== [] ? implode('; ', $errors) : null,
+            memberTotal: $memberTotal,
+            memberUp: $memberUp,
+            isPartialDown: $isPartialDown,
+            configuredCapacityInBps: $hasConfiguredCap ? $configuredCapIn : null,
+            configuredCapacityOutBps: $hasConfiguredCap ? $configuredCapOut : null,
+            members: $members,
         );
     }
 

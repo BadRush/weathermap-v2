@@ -39,6 +39,7 @@ import type {
     LinkDef,
     MapDetail,
     MapDocument,
+    NeighborLookupItem,
     NodeDef,
     Point,
     ScaleDef,
@@ -614,6 +615,7 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
             draftCursorPos.value = null;
             showToast(`Start: ${node.label || node.id}. Click canvas to add bends (Shift=90°), then click destination node.`);
         } else if (linkStartNodeId.value !== node.id) {
+            const startNode = doc.value.nodes.find((n) => n.id === linkStartNodeId.value);
             const id = `link_${Date.now().toString(36)}`;
             doc.value.links.push({
                 id,
@@ -659,6 +661,10 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
             selectedViaIndex.value = null;
             tool.value = 'select';
             commitHistory();
+
+            if (startNode?.deviceId && node.deviceId && startNode.deviceId !== node.deviceId) {
+                void autoDetectLinkNeighbors(id, startNode.deviceId, node.deviceId);
+            }
         }
         return;
     }
@@ -870,6 +876,41 @@ function addViaMidpoint(): void {
     selectedLink.value.via.splice(longestIdx, 0, { x: snap(mid.x), y: snap(mid.y) });
     selectedViaIndex.value = longestIdx;
     commitHistory();
+}
+
+async function autoDetectLinkNeighbors(linkId: string, deviceA: number, deviceB: number): Promise<void> {
+    try {
+        const res = await apiGet<{ neighbors: NeighborLookupItem[] }>(
+            `/weathermap/api/lookup/neighbors?device_a=${deviceA}&device_b=${deviceB}`,
+        );
+        const neighbors = res.neighbors ?? [];
+        const liveLink = doc.value?.links.find((l) => l.id === linkId);
+        if (!liveLink || liveLink.target.terms.length > 0) {
+            return;
+        }
+        if (neighbors.length === 1) {
+            const n = neighbors[0]!;
+            liveLink.target.terms.push({
+                source: 'port',
+                portId: n.port_a_id,
+                rrdPath: null,
+                dsIn: 'INOCTETS',
+                dsOut: 'OUTOCTETS',
+                cf: 'AVERAGE',
+                staticIn: 0,
+                staticOut: 0,
+                factor: 1,
+                negate: false,
+                reverse: false,
+            });
+            commitHistory();
+            showToast(`Auto-bound ${n.protocol.toUpperCase()}: ${n.port_a_name} ↔ ${n.port_b_name}`);
+        } else if (neighbors.length >= 2) {
+            showToast(`${neighbors.length} LLDP/CDP links detected — bind single or LACP in Inspector`);
+        }
+    } catch {
+        // Non-fatal: manual port search remains available in Inspector
+    }
 }
 
 function onCloneParallelLink(): void {

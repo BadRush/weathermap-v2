@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { apiGet } from '../shared/api';
 import { BUILTIN_ICONS, formatBits, isIconNode } from '../shared/geometry';
 import type {
@@ -9,6 +9,7 @@ import type {
     DeviceLookupItem,
     LinkDef,
     MapDocument,
+    NeighborLookupItem,
     NodeDef,
     PortLookupItem,
     TargetTerm,
@@ -117,6 +118,80 @@ const deviceResults = ref<DeviceLookupItem[]>([]);
 const portQuery = ref('');
 const portResults = ref<PortLookupItem[]>([]);
 const activeTermIdx = ref<number | null>(null);
+const detectedNeighbors = ref<NeighborLookupItem[]>([]);
+const neighborsLoading = ref(false);
+let neighborFetchSeq = 0;
+
+const selectedLinkDevicePair = computed<{ deviceA: number; deviceB: number } | null>(() => {
+    if (!props.selectedLink) return null;
+    const nodeA = props.doc.nodes.find((n) => n.id === props.selectedLink!.a.nodeId);
+    const nodeB = props.doc.nodes.find((n) => n.id === props.selectedLink!.b.nodeId);
+    if (!nodeA?.deviceId || !nodeB?.deviceId || nodeA.deviceId === nodeB.deviceId) {
+        return null;
+    }
+    return { deviceA: nodeA.deviceId, deviceB: nodeB.deviceId };
+});
+
+watch(
+    selectedLinkDevicePair,
+    async (pair) => {
+        const seq = ++neighborFetchSeq;
+        detectedNeighbors.value = [];
+        if (!pair) {
+            neighborsLoading.value = false;
+            return;
+        }
+        neighborsLoading.value = true;
+        try {
+            const res = await apiGet<{ neighbors: NeighborLookupItem[] }>(
+                `/weathermap/api/lookup/neighbors?device_a=${pair.deviceA}&device_b=${pair.deviceB}`,
+            );
+            if (seq === neighborFetchSeq) {
+                detectedNeighbors.value = res.neighbors ?? [];
+            }
+        } catch {
+            if (seq === neighborFetchSeq) {
+                detectedNeighbors.value = [];
+            }
+        } finally {
+            if (seq === neighborFetchSeq) {
+                neighborsLoading.value = false;
+            }
+        }
+    },
+    { immediate: true },
+);
+
+function makePortTerm(portId: number): TargetTerm {
+    return {
+        source: 'port',
+        portId,
+        rrdPath: null,
+        dsIn: 'INOCTETS',
+        dsOut: 'OUTOCTETS',
+        cf: 'AVERAGE',
+        staticIn: 0,
+        staticOut: 0,
+        factor: 1,
+        negate: false,
+        reverse: false,
+    };
+}
+
+function bindNeighborSingle(neighbor: NeighborLookupItem): void {
+    if (!props.selectedLink) return;
+    props.selectedLink.target.terms = [makePortTerm(neighbor.port_a_id)];
+    emit('commit');
+}
+
+function bindAllNeighborsLacp(): void {
+    if (!props.selectedLink || detectedNeighbors.value.length === 0) return;
+    props.selectedLink.target.terms = detectedNeighbors.value.map((n) => makePortTerm(n.port_a_id));
+    if (!props.selectedLink.bundleStyle || props.selectedLink.bundleStyle === 'none') {
+        props.selectedLink.bundleStyle = 'ring';
+    }
+    emit('commit');
+}
 
 let deviceDebounce: number | null = null;
 let portDebounce: number | null = null;
@@ -962,6 +1037,56 @@ function moveVia(idx: number, delta: -1 | 1): void {
             </div>
 
             <hr style="border: 0; border-top: 1px solid var(--wm-border); margin: 12px 0" />
+
+            <!-- Detected Neighbor Links (LLDP / CDP) -->
+            <div
+                v-if="detectedNeighbors.length > 0"
+                data-testid="neighbor-links-card"
+                class="wm-field"
+                style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.55)"
+            >
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px">
+                    <span class="wm-label" style="margin: 0; color: var(--wm-primary)">
+                        Detected Neighbor Links (LLDP/CDP)
+                    </span>
+                    <span class="wm-badge">{{ detectedNeighbors.length }}</span>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 5px; margin-bottom: 6px">
+                    <div
+                        v-for="n in detectedNeighbors"
+                        :key="`${n.port_a_id}:${n.port_b_id}`"
+                        style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 6px; border: 1px solid var(--wm-border); border-radius: 5px; font-size: 11px"
+                    >
+                        <div style="min-width: 0; flex: 1">
+                            <div style="font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
+                                {{ n.port_a_name }} &harr; {{ n.port_b_name }}
+                            </div>
+                            <div style="color: var(--wm-muted)">
+                                {{ n.protocol.toUpperCase() }}
+                                <template v-if="n.if_speed > 0"> · {{ formatBits(n.if_speed) }}bps</template>
+                                · {{ n.is_oper_up ? 'UP' : 'DOWN' }}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            class="wm-btn"
+                            style="min-height: 24px; padding: 2px 8px; font-size: 11px; flex: 0 0 auto"
+                            @click="bindNeighborSingle(n)"
+                        >
+                            Bind
+                        </button>
+                    </div>
+                </div>
+                <button
+                    v-if="detectedNeighbors.length >= 2"
+                    type="button"
+                    class="wm-btn wm-btn-primary"
+                    style="width: 100%; min-height: 28px; font-size: 11px"
+                    @click="bindAllNeighborsLacp"
+                >
+                    Bind All as LACP ({{ detectedNeighbors.length }} ports)
+                </button>
+            </div>
 
             <!-- Target Expression Builder (LAG / aggregation / math) -->
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px">

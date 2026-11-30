@@ -62,6 +62,94 @@ final class DataResolutionTest extends TestCase
         $this->assertTrue($downReading->isDown);
     }
 
+    public function test_lag_partial_down_computes_active_capacity_and_member_breakdown(): void
+    {
+        $now = 1_760_000_000;
+        $repo = new class($now) implements PortRepositoryInterface
+        {
+            public function __construct(private readonly int $now) {}
+
+            public function findById(int $portId): ?PortSnapshot
+            {
+                return match ($portId) {
+                    101 => new PortSnapshot(101, 1, 'rtr1 - Te0/0/1', 400_000_000.0, 1_000_000_000.0, 10_000_000_000.0, 10_000_000_000.0, true, true, $this->now - 30),
+                    102 => new PortSnapshot(102, 1, 'rtr1 - Te0/0/2', 0.0, 0.0, 10_000_000_000.0, 10_000_000_000.0, false, true, $this->now - 30),
+                    103 => new PortSnapshot(103, 1, 'rtr1 - Te0/0/3', 0.0, 0.0, 10_000_000_000.0, 10_000_000_000.0, false, true, $this->now - 30),
+                    104 => new PortSnapshot(104, 1, 'rtr1 - Te0/0/4', 125_000_000.0, 125_000_000.0, 0.0, 0.0, true, true, $this->now - 30),
+                    default => null,
+                };
+            }
+        };
+
+        $resolver = new TargetResolver([
+            new PortDbSource($repo),
+            new StaticSource,
+        ]);
+
+        // 1. 2x10G LAG: port 101 UP (3.2Gbps in / 8.0Gbps out), port 102 DOWN (10G)
+        $partial = $resolver->resolve(
+            new TargetExpr([
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 101),
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 102),
+            ]),
+            new MapSettings,
+            $now,
+        );
+        $this->assertFalse($partial->isDown);
+        $this->assertTrue($partial->isPartialDown);
+        $this->assertSame(1, $partial->memberUp);
+        $this->assertSame(2, $partial->memberTotal);
+        $this->assertEqualsWithDelta(3_200_000_000.0, $partial->inBps, 0.01);
+        $this->assertEqualsWithDelta(8_000_000_000.0, $partial->outBps, 0.01);
+        // Active UP capacity is 10Gbps (not 20Gbps), while configured capacity preserves 20Gbps
+        $this->assertEqualsWithDelta(10_000_000_000.0, $partial->capacityOutBps, 0.01);
+        $this->assertEqualsWithDelta(20_000_000_000.0, $partial->configuredCapacityOutBps, 0.01);
+        $this->assertCount(2, $partial->members);
+        $this->assertFalse($partial->members[0]['isDown']);
+        $this->assertTrue($partial->members[1]['isDown']);
+
+        // 2. Subtracted static math term (negate=true) must NOT count as a physical LAG member
+        $withMinus = $resolver->resolve(
+            new TargetExpr([
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 101),
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 102),
+                new TargetTerm(TargetTerm::SOURCE_STATIC, staticIn: 100_000_000.0, staticOut: 100_000_000.0, negate: true),
+            ]),
+            new MapSettings,
+            $now,
+        );
+        $this->assertSame(2, $withMinus->memberTotal);
+        $this->assertSame(1, $withMinus->memberUp);
+        $this->assertTrue($withMinus->isPartialDown);
+
+        // 3. Both LAG ports DOWN -> full DOWN, NOT partial-down
+        $bothDown = $resolver->resolve(
+            new TargetExpr([
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 102),
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 103),
+            ]),
+            new MapSettings,
+            $now,
+        );
+        $this->assertTrue($bothDown->isDown);
+        $this->assertFalse($bothDown->isPartialDown);
+        $this->assertSame(0, $bothDown->memberUp);
+        $this->assertSame(2, $bothDown->memberTotal);
+
+        // 4. Surviving UP port reports 0 speed -> falls back to configured capacity (10G) instead of 0
+        $zeroSpeedUp = $resolver->resolve(
+            new TargetExpr([
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 104),
+                new TargetTerm(TargetTerm::SOURCE_PORT, portId: 102),
+            ]),
+            new MapSettings,
+            $now,
+        );
+        $this->assertTrue($zeroSpeedUp->isPartialDown);
+        $this->assertEqualsWithDelta(10_000_000_000.0, $zeroSpeedUp->capacityOutBps, 0.01);
+        $this->assertEqualsWithDelta(10_000_000_000.0, $zeroSpeedUp->configuredCapacityOutBps, 0.01);
+    }
+
     public function test_rrd_source_path_jail_blocks_traversal_and_reads_real_rrd(): void
     {
         $tmpDir = sys_get_temp_dir().'/wm-rrd-'.uniqid('', true);

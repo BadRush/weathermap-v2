@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace BadRush\Weathermap\Tests\Unit;
 
+use BadRush\Weathermap\Data\DeviceRepositoryInterface;
+use BadRush\Weathermap\Data\DeviceSnapshot;
+use BadRush\Weathermap\Data\PortDbSource;
+use BadRush\Weathermap\Data\PortRepositoryInterface;
+use BadRush\Weathermap\Data\PortSnapshot;
 use BadRush\Weathermap\Data\StaticSource;
 use BadRush\Weathermap\Data\TargetResolver;
 use BadRush\Weathermap\Document\AnnotationDef;
@@ -373,5 +378,159 @@ final class GdRendererGoldenTest extends TestCase
         $this->assertSame(15, $wingRgb['red']);
         $this->assertSame(23, $wingRgb['green']);
         $this->assertSame(42, $wingRgb['blue']);
+    }
+
+    public function test_renders_live_device_health_states_and_lag_partial_down_degraded_badge(): void
+    {
+        if (! GdRenderer::hasGd()) {
+            $this->markTestSkipped('GD extension not available.');
+        }
+
+        $now = 1_760_000_000;
+        $deviceRepo = new class implements DeviceRepositoryInterface
+        {
+            public function findManyByIds(array $deviceIds): array
+            {
+                $all = [
+                    1 => new DeviceSnapshot(1, 'rtr-core-01', 'rtr-core-01.isp.id', '10.255.0.1', 'iosxr', true, false, false, false, '', 12_301_140),
+                    2 => new DeviceSnapshot(2, 'bras-bdg-02', 'bras-bdg-02', '10.255.4.12', 'routeros', false, false, false, false, 'icmp', 0),
+                    3 => new DeviceSnapshot(3, 'fw-edge-01', 'fw-edge-01', '10.255.8.254', 'fortios', false, false, false, false, 'snmp', 0),
+                    4 => new DeviceSnapshot(4, 'sw-maint-01', 'sw-maint-01', '10.255.99.10', 'nxos', false, true, false, false, '', null),
+                ];
+
+                return array_intersect_key($all, array_flip($deviceIds));
+            }
+        };
+
+        $portRepo = new class($now) implements PortRepositoryInterface
+        {
+            public function __construct(private readonly int $now) {}
+
+            public function findById(int $portId): ?PortSnapshot
+            {
+                return match ($portId) {
+                    101 => new PortSnapshot(101, 1, 'rtr-core-01 - Te0/0/1', 400_000_000.0, 1_000_000_000.0, 10_000_000_000.0, 10_000_000_000.0, true, true, $this->now - 30),
+                    102 => new PortSnapshot(102, 1, 'rtr-core-01 - Te0/0/2', 0.0, 0.0, 10_000_000_000.0, 10_000_000_000.0, false, true, $this->now - 30),
+                    default => null,
+                };
+            }
+        };
+
+        $doc = new MapDocument(
+            canvas: new CanvasConfig(width: 720, height: 340, bgColor: '#0f172a', title: 'Live Health Test'),
+            nodes: [
+                new NodeDef('n-up', 'RTR-CORE-01', 120.0, 120.0, NodeDef::ICON_BUILTIN, iconWidth: 48, iconHeight: 48, deviceId: 1, labelOffset: 'S', builtinIcon: 'router'),
+                new NodeDef('n-box-down', 'BRAS-BDG-02', 480.0, 120.0, NodeDef::ICON_SHAPE_BOX, iconWidth: 110, iconHeight: 38, deviceId: 2, labelOffset: 'C', bgColor: '#1e293b', outlineColor: '#38bdf8'),
+                new NodeDef('n-icon-down', 'FW-EDGE-01', 120.0, 250.0, NodeDef::ICON_BUILTIN, iconWidth: 48, iconHeight: 48, deviceId: 3, labelOffset: 'S', builtinIcon: 'firewall'),
+                new NodeDef('n-disabled', 'SW-MAINT-01', 480.0, 250.0, NodeDef::ICON_SHAPE_BOX, iconWidth: 110, iconHeight: 38, deviceId: 4, labelOffset: 'C', bgColor: '#1e293b', outlineColor: '#38bdf8'),
+            ],
+            links: [
+                new LinkDef(
+                    id: 'l-degraded',
+                    a: new LinkEndpoint('n-up', 'E'),
+                    b: new LinkEndpoint('n-box-down', 'W'),
+                    viaStyle: LinkDef::VIA_ANGLED,
+                    width: 6.0,
+                    capacity: new CapacityDef(CapacityDef::SOURCE_IFSPEED, 1_000_000_000.0, 1_000_000_000.0),
+                    target: new TargetExpr([
+                        new TargetTerm(TargetTerm::SOURCE_PORT, portId: 101),
+                        new TargetTerm(TargetTerm::SOURCE_PORT, portId: 102),
+                    ]),
+                    bundleStyle: LinkDef::BUNDLE_RING,
+                ),
+            ],
+            scales: [ScaleDef::classicDefault()],
+            legend: new LegendDef(visible: false),
+        );
+
+        $builder = new SceneBuilder(
+            new TargetResolver([new PortDbSource($portRepo), new StaticSource]),
+            null,
+            $deviceRepo,
+        );
+        $scene = $builder->build($doc, now: $now);
+
+        // 1. SceneNode metadata checks
+        $this->assertSame('up', $scene->nodes[0]['deviceHealth']['state']);
+        $this->assertSame('142d 8h 59m', $scene->nodes[0]['deviceHealth']['uptimeFormatted']);
+        $this->assertSame('up', $scene->nodes[0]['statusDot']);
+        $this->assertNull($scene->nodes[0]['statusBadge']);
+
+        $this->assertTrue($scene->nodes[1]['isDown']);
+        $this->assertSame('DOWN', $scene->nodes[1]['statusBadge']);
+        $this->assertSame('#991b1b', $scene->nodes[1]['bgColor']);
+
+        $this->assertTrue($scene->nodes[2]['isDown']);
+        $this->assertSame('down', $scene->nodes[2]['statusHalo']);
+        $this->assertSame('DOWN', $scene->nodes[2]['statusBadge']);
+        $this->assertSame('#ef4444', $scene->nodes[2]['labelBorderColor']);
+
+        $this->assertFalse($scene->nodes[3]['isDown']);
+        $this->assertSame('DISABLED', $scene->nodes[3]['statusBadge']);
+        $this->assertNotSame('#991b1b', $scene->nodes[3]['bgColor']);
+
+        // 2. Partial-down LAG link computes 80% against 10G active capacity & emits 1/2 UP amber badge
+        $link = $scene->links[0];
+        $this->assertTrue($link['isPartialDown']);
+        $this->assertSame(1, $link['memberUp']);
+        $this->assertSame(2, $link['memberTotal']);
+        $this->assertSame(80.0, $link['outArrow']['percent']);
+        $this->assertSame('20Gbps', $link['configuredCapacityFormatted']);
+        $this->assertIsArray($link['degradedBadge']);
+        $this->assertSame('1/2 UP', $link['degradedBadge']['text']);
+        $this->assertCount(2, $link['members']);
+
+        // 3. Render PNG and verify pixels
+        $png = (new GdRenderer)->renderPng($scene);
+        $im = imagecreatefromstring($png);
+        $this->assertInstanceOf(GdImage::class, $im);
+
+        // UP green dot (#22c55e) near top-right corner of n-up (120+24=144, 120-24=96)
+        $greenDotPixels = 0;
+        for ($y = 88; $y <= 106; $y++) {
+            for ($x = 134; $x <= 152; $x++) {
+                $rgb = imagecolorsforindex($im, (int) imagecolorat($im, $x, $y));
+                if ($rgb['green'] >= 170 && $rgb['red'] <= 60 && $rgb['blue'] <= 120) {
+                    $greenDotPixels++;
+                }
+            }
+        }
+        $this->assertGreaterThan(8, $greenDotPixels, 'UP device node must render green status dot.');
+
+        // DOWN icon halo (#ef4444) around n-icon-down (x=120, y=250, 48x48 -> halo at x=93, y=223..277)
+        $haloRedPixels = 0;
+        for ($y = 220; $y <= 280; $y++) {
+            $rgb = imagecolorsforindex($im, (int) imagecolorat($im, 93, $y));
+            if ($rgb['red'] >= 200 && $rgb['green'] <= 90 && $rgb['blue'] <= 90) {
+                $haloRedPixels++;
+            }
+        }
+        $this->assertGreaterThan(20, $haloRedPixels, 'DOWN icon node must render red alert halo frame.');
+
+        // DISABLED box node must have ZERO bright-red alarm pixels around it
+        $disabledRedPixels = 0;
+        for ($y = 220; $y <= 275; $y += 2) {
+            for ($x = 420; $x <= 550; $x += 2) {
+                $rgb = imagecolorsforindex($im, (int) imagecolorat($im, $x, $y));
+                if ($rgb['red'] >= 150 && $rgb['green'] <= 60 && $rgb['blue'] <= 60) {
+                    $disabledRedPixels++;
+                }
+            }
+        }
+        $this->assertSame(0, $disabledRedPixels, 'DISABLED node must never render red DOWN alarm pixels.');
+
+        // Degraded amber badge (#f59e0b / #78350f) near degradedBadge['pos']
+        $dx = (int) round((float) $link['degradedBadge']['pos']['x']);
+        $dy = (int) round((float) $link['degradedBadge']['pos']['y']);
+        $amberPixels = 0;
+        for ($y = $dy - 12; $y <= $dy + 12; $y++) {
+            for ($x = $dx - 28; $x <= $dx + 28; $x++) {
+                $rgb = imagecolorsforindex($im, (int) imagecolorat($im, $x, $y));
+                if ($rgb['red'] >= 110 && $rgb['green'] >= 45 && $rgb['blue'] <= 40) {
+                    $amberPixels++;
+                }
+            }
+        }
+        $this->assertGreaterThan(40, $amberPixels, 'Partial-down LAG link must render amber 1/2 UP badge.');
     }
 }

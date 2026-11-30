@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace BadRush\Weathermap\Render;
 
 use BadRush\Weathermap\Data\BandwidthFormatter;
+use BadRush\Weathermap\Data\DeviceRepositoryInterface;
+use BadRush\Weathermap\Data\DeviceSnapshot;
 use BadRush\Weathermap\Data\TargetResolver;
 use BadRush\Weathermap\Document\AnnotationDef;
 use BadRush\Weathermap\Document\CapacityDef;
@@ -28,6 +30,7 @@ final class SceneBuilder
     public function __construct(
         private readonly TargetResolver $resolver,
         private readonly ?string $timezone = null,
+        private readonly ?DeviceRepositoryInterface $devices = null,
     ) {}
 
     public function build(MapDocument $doc, ?int $now = null, ?string $timezone = null): Scene
@@ -142,6 +145,33 @@ final class SceneBuilder
                 ? (new Point($inLabelPt->x, $inLabelPt->y + $link->bwFontSize + 10.0))->toArray()
                 : null;
 
+            $degradedBadge = null;
+            if ($reading->isPartialDown) {
+                $degradedPos = BundleMarkerBuilder::degradedBadgePosition($paths['centerline'], $link->splitPos, $link->width);
+                if ($degradedPos !== null) {
+                    $degradedBadge = [
+                        'text' => "{$reading->memberUp}/{$reading->memberTotal} UP",
+                        'pos' => $degradedPos->toArray(),
+                    ];
+                }
+            }
+
+            $sceneMembers = array_map(
+                static fn (array $m): array => [
+                    'label' => $m['label'],
+                    'isDown' => $m['isDown'],
+                    'isStale' => $m['isStale'],
+                    'capacityFormatted' => $m['capacityBps'] !== null && $m['capacityBps'] > 0.0
+                        ? BandwidthFormatter::formatBits($m['capacityBps']).'bps'
+                        : null,
+                ],
+                $reading->members,
+            );
+
+            $configuredCapFormatted = $reading->configuredCapacityOutBps !== null && $reading->configuredCapacityOutBps > 0.0
+                ? BandwidthFormatter::formatBits($reading->configuredCapacityOutBps).'bps'
+                : null;
+
             $sceneLinks[] = [
                 'id' => $link->id,
                 'nodeA' => $nodeA->id,
@@ -181,6 +211,12 @@ final class SceneBuilder
                 'outCommentPos' => $outCommentPos,
                 'staticBadge' => $staticBadge,
                 'bundleMarker' => $bundleMarker,
+                'isPartialDown' => $reading->isPartialDown,
+                'memberUp' => $reading->memberUp,
+                'memberTotal' => $reading->memberTotal,
+                'configuredCapacityFormatted' => $configuredCapFormatted,
+                'degradedBadge' => $degradedBadge,
+                'members' => $sceneMembers,
                 'isDown' => $reading->isDown,
                 'isStale' => $reading->isStale,
                 'dataTimestamp' => $reading->timestamp,
@@ -193,6 +229,17 @@ final class SceneBuilder
             ];
         }
 
+        // Batch-prefetch live device health for all nodes bound to a LibreNMS deviceId (single query)
+        $deviceIds = [];
+        foreach ($doc->nodes as $node) {
+            if ($node->deviceId !== null && $node->deviceId > 0) {
+                $deviceIds[] = $node->deviceId;
+            }
+        }
+        $deviceMap = ($this->devices !== null && $deviceIds !== [])
+            ? $this->devices->findManyByIds($deviceIds)
+            : [];
+
         // Build scene nodes sorted by zOrder
         $sortedNodes = $doc->nodes;
         usort($sortedNodes, static fn (NodeDef $x, NodeDef $y): int => $x->zOrder <=> $y->zOrder);
@@ -200,12 +247,15 @@ final class SceneBuilder
         $sceneNodes = [];
         foreach ($sortedNodes as $node) {
             $bgColor = $node->bgColor;
+            $outlineColor = $node->outlineColor;
+            $labelBorderColor = $node->labelBorderColor;
             $value = null;
             $percent = null;
             $isDown = false;
             $isStale = false;
+            $hasCustomTarget = $node->target !== null && ! $node->target->isEmpty();
 
-            if ($node->target !== null && ! $node->target->isEmpty()) {
+            if ($hasCustomTarget) {
                 $reading = $this->resolver->resolve($node->target, $doc->settings, $now);
                 $value = $reading->inBps;
                 $isDown = $reading->isDown;
@@ -215,6 +265,47 @@ final class SceneBuilder
                 }
                 if ($node->scaleName !== null) {
                     $bgColor = ScaleResolver::resolveColor($doc->getScale($node->scaleName), $percent, $isDown, $isStale);
+                }
+            }
+
+            $deviceHealth = null;
+            $statusDot = null;
+            $statusHalo = null;
+            $statusBadge = null;
+
+            $device = $node->deviceId !== null ? ($deviceMap[$node->deviceId] ?? null) : null;
+            if ($device instanceof DeviceSnapshot) {
+                $state = $device->state();
+                $deviceHealth = [
+                    'state' => $state,
+                    'hostname' => $device->hostname,
+                    'sysName' => $device->sysName,
+                    'ip' => $device->ip,
+                    'os' => $device->os,
+                    'statusReason' => $device->statusReason,
+                    'uptimeSeconds' => $device->uptimeSeconds,
+                    'uptimeFormatted' => DeviceSnapshot::formatUptime($device->uptimeSeconds),
+                ];
+
+                if ($state === DeviceSnapshot::STATE_DOWN) {
+                    $isDown = true;
+                    $statusBadge = 'DOWN';
+                    if (NodeLayout::isIconNode($node)) {
+                        $statusHalo = 'down';
+                        if ($labelBorderColor === null || $labelBorderColor === '#334155') {
+                            $labelBorderColor = '#ef4444';
+                        }
+                    } elseif (! $hasCustomTarget || $node->scaleName === null) {
+                        $bgColor = '#991b1b';
+                        $outlineColor = '#ef4444';
+                    }
+                } elseif ($state === DeviceSnapshot::STATE_DISABLED) {
+                    $statusBadge = 'DISABLED';
+                    if (! NodeLayout::isIconNode($node) && ! $hasCustomTarget) {
+                        $outlineColor = '#475569';
+                    }
+                } elseif ($state === DeviceSnapshot::STATE_UP) {
+                    $statusDot = 'up';
                 }
             }
 
@@ -254,15 +345,19 @@ final class SceneBuilder
                 'labelColor' => $node->labelColor,
                 'showLabelPill' => NodeLayout::shouldRenderLabelPill($node),
                 'labelBgColor' => $node->labelBgColor,
-                'labelBorderColor' => $node->labelBorderColor,
+                'labelBorderColor' => $labelBorderColor,
                 'bgColor' => $bgColor,
-                'outlineColor' => $node->outlineColor,
+                'outlineColor' => $outlineColor,
                 'zOrder' => $node->zOrder,
                 'infoUrl' => $infoUrl,
                 'value' => $value,
                 'percent' => $percent !== null ? round($percent, 2) : null,
                 'isDown' => $isDown,
                 'isStale' => $isStale,
+                'deviceHealth' => $deviceHealth,
+                'statusDot' => $statusDot,
+                'statusHalo' => $statusHalo,
+                'statusBadge' => $statusBadge,
             ];
         }
 

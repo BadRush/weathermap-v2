@@ -242,10 +242,24 @@ final class GdRenderer
             imagepolygon($im, $flat, $outlineColor);
         }
 
-        // Pass 1b: draw LACP / bundle visual marker on top of arrow shafts, underneath bandwidth pills
+        // Pass 1b: draw LACP / bundle visual marker and optional partial-down degraded badge
         $bundleMarker = $link['bundleMarker'] ?? null;
         if (is_array($bundleMarker)) {
             $this->drawBundleMarker($im, $bundleMarker, $outlineColor, $fontSize);
+        }
+
+        $degradedBadge = $link['degradedBadge'] ?? null;
+        if (is_array($degradedBadge)) {
+            $dText = is_string($degradedBadge['text'] ?? null) ? $degradedBadge['text'] : '';
+            $dPos = is_array($degradedBadge['pos'] ?? null) ? $degradedBadge['pos'] : null;
+            if ($dText !== '' && $dPos !== null) {
+                $dx = (int) round((float) ($dPos['x'] ?? 0));
+                $dy = (int) round((float) ($dPos['y'] ?? 0));
+                $amberBg = $this->allocateHex($im, '#78350f');
+                $amberBorder = $this->allocateHex($im, '#f59e0b');
+                $amberText = $this->allocateHex($im, '#fef3c7');
+                $this->drawLabelBox($im, $dText, $dx, $dy, max(7, $fontSize - 1), $amberBg, $amberBorder, $amberText);
+            }
         }
 
         // Pass 2: draw bandwidth label boxes on top of both arrows
@@ -577,6 +591,16 @@ final class GdRenderer
         $fill = $this->allocateHex($im, is_string($node['bgColor'] ?? null) ? $node['bgColor'] : '#1e293b');
         $outline = $this->allocateHex($im, is_string($node['outlineColor'] ?? null) ? $node['outlineColor'] : '#64748b');
         $iconType = is_string($node['iconType'] ?? null) ? $node['iconType'] : 'shape:box';
+        $statusHalo = is_string($node['statusHalo'] ?? null) ? $node['statusHalo'] : null;
+
+        if ($statusHalo === 'down') {
+            $haloFill = $this->allocateHex($im, '#450a0a');
+            $haloBorder = $this->allocateHex($im, '#ef4444');
+            imagefilledrectangle($im, $x1 - 3, $y1 - 3, $x2 + 3, $y2 + 3, $haloFill);
+            imagesetthickness($im, 2);
+            imagerectangle($im, $x1 - 3, $y1 - 3, $x2 + 3, $y2 + 3, $haloBorder);
+            imagesetthickness($im, 1);
+        }
 
         $drewAsset = false;
         $assetId = $node['iconAssetId'] ?? null;
@@ -635,6 +659,26 @@ final class GdRenderer
             }
 
             $this->drawText($im, $label, $lx, $ly, $fontSize, $textColor, bold: true, centered: true);
+        }
+
+        // Live LibreNMS device status badge (DOWN / DISABLED) or UP indicator dot
+        $statusBadge = is_string($node['statusBadge'] ?? null) ? $node['statusBadge'] : null;
+        $statusDot = is_string($node['statusDot'] ?? null) ? $node['statusDot'] : null;
+        if ($statusBadge === 'DOWN') {
+            $badgeBg = $this->allocateHex($im, '#dc2626');
+            $badgeBorder = $this->allocateHex($im, '#fca5a5');
+            $badgeText = $this->allocateHex($im, '#ffffff');
+            $this->drawLabelBox($im, 'DOWN', $x2 - 4, $y1 - 2, 7, $badgeBg, $badgeBorder, $badgeText);
+        } elseif ($statusBadge === 'DISABLED') {
+            $badgeBg = $this->allocateHex($im, '#334155');
+            $badgeBorder = $this->allocateHex($im, '#64748b');
+            $badgeText = $this->allocateHex($im, '#cbd5e1');
+            $this->drawLabelBox($im, 'DISABLED', $x2 - 4, $y1 - 2, 7, $badgeBg, $badgeBorder, $badgeText);
+        } elseif ($statusDot === 'up') {
+            $dotFill = $this->allocateHex($im, '#22c55e');
+            $dotRing = $this->allocateHex($im, '#0f172a');
+            imagefilledellipse($im, $x2 - 2, $y1 + 2, 10, 10, $dotRing);
+            imagefilledellipse($im, $x2 - 2, $y1 + 2, 7, 7, $dotFill);
         }
     }
 

@@ -58,8 +58,26 @@ abstract class TestCase extends BaseTestCase
             $table->increments('device_id');
             $table->string('hostname');
             $table->string('sysName')->nullable();
+            $table->binary('ip')->nullable();
             $table->string('os')->nullable();
             $table->boolean('status')->default(true);
+            $table->boolean('disabled')->default(false);
+            $table->boolean('ignore')->default(false);
+            $table->boolean('ignore_status')->default(false);
+            $table->string('status_reason')->nullable();
+            $table->unsignedBigInteger('uptime')->nullable();
+        });
+
+        Schema::create('links', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->unsignedInteger('local_port_id')->nullable();
+            $table->unsignedInteger('local_device_id');
+            $table->unsignedInteger('remote_port_id')->nullable();
+            $table->unsignedInteger('remote_device_id')->default(0);
+            $table->boolean('active')->default(true);
+            $table->string('protocol')->nullable();
+            $table->string('remote_hostname')->nullable();
+            $table->string('remote_port')->nullable();
         });
 
         Schema::create('ports', function (Blueprint $table): void {

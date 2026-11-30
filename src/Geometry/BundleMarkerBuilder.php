@@ -108,4 +108,29 @@ final class BundleMarkerBuilder
             'memberPos' => $memberPos,
         ];
     }
+
+    /**
+     * Compute anchor position for a partial-down LAG degraded badge opposite the bundle member tag.
+     *
+     * @param  list<Point>  $centerline
+     */
+    public static function degradedBadgePosition(array $centerline, float $splitPos, float $width): ?Point
+    {
+        if (count($centerline) < 2) {
+            return null;
+        }
+
+        $clampedSplit = max(0.1, min(0.9, $splitPos));
+        $center = CatmullRom::pointAtFraction($centerline, $clampedSplit);
+        $before = CatmullRom::pointAtFraction($centerline, max(0.0, $clampedSplit - 0.02));
+        $after = CatmullRom::pointAtFraction($centerline, min(1.0, $clampedSplit + 0.02));
+        $tangent = $before->vectorTo($after)->normalise();
+        if ($tangent->length() < 1e-6) {
+            $tangent = new Vector(1.0, 0.0);
+        }
+        $normal = $tangent->normal();
+        $rMajor = max(12.0, $width * 1.85);
+
+        return $center->add($normal->scale(-($rMajor + 11.0)));
+    }
 }
