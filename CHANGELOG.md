@@ -4,6 +4,30 @@ All notable changes to **`badrush/weathermap-v2`** (**weathermapV2**) will be do
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-11-30
+
+### Added
+- **Live LibreNMS Device Health & Rich Node Tooltips**:
+  - Single-query batch `LibreNmsDeviceRepository` (`WHERE device_id IN (...)`) safely decoding LibreNMS packed binary (`varbinary(16)` via `inet_ntop`) and printable string IPv4/IPv6 addresses while distinguishing `UP`, `DOWN`, `DISABLED`, and `IGNORED` states.
+  - Full SVG Viewer, Kiosk, and GD PNG visual parity: live green `UP` dot on device-bound nodes, crimson box + `DOWN` badge for shape nodes, red alert halo + `DOWN` corner badge preserving custom/built-in icons on icon nodes, and muted `DISABLED` badge without false alarms.
+  - Rich node hover tooltips in Viewer displaying live status (`status_reason`), `Hostname`, `IP`, `OS`, and formatted `Uptime`.
+- **Multi-Port LAG Partial-Down (`M/N UP`) & Active Capacity Math**:
+  - `TargetResolver` tracks non-negated physical bundle members (`memberUp`/`memberTotal`/`isPartialDown`) and automatically calculates `ifSpeed` utilization against surviving active `UP` capacity (falling back to configured capacity if active speeds are `0`).
+  - Amber `M/N UP` degraded badge rendered identically in SVG and GD PNG opposite LACP `×N` tags, plus `DEGRADED LAG` banner and per-member breakdown inside Viewer link tooltips (with dynamic viewport clamping and 8-row overflow summary).
+- **Automatic LLDP/CDP Neighbor Port Detection**:
+  - Permission-filtered `GET /weathermap/api/lookup/neighbors` endpoint querying LibreNMS's `links` table with bidirectional reciprocal deduplication and reverse-only row orientation to `device_a`.
+  - Auto-binds single LLDP/CDP links on `+ Link` creation in the Editor, and renders a **Detected Neighbor Links (LLDP/CDP)** card in the Link Inspector with 1-click **Bind** and **Bind All as LACP (`N` ports)** actions.
+- **Classic Node Auto-Width & Custom Topology Logos**:
+  - `autoWidth` (default `true`) dynamically expands shape node boxes to fit long hostnames across `EndpointOffset`, `LabelPlacer`, Editor, SVG Viewer, and GD PNG, with automatic bandwidth-pill clearance outside wide node boxes.
+  - 8 bundled `64×64` RGBA PNG topology icons (`router`, `switch-l2`, `switch-l3`, `firewall`, `server`, `cloud`, `wireless-ap`, `olt`) served via `BundleController`, reusable `storage/app/weathermap/assets/icons/` folder sync (`POST /weathermap/api/assets/sync` & dual-tab `AssetsModal`), proportional `contain` icon rendering in GD PNG, and classic customizable bottom label pill boxes.
+- **True Parallel Multi-Links & LACP Bundle Visuals**:
+  - Straight `===` parallel `angled` lanes, 4+ lane `22px` dogleg knees, endpoint-separated `curved` arcs, automatic parallel bandwidth-pill staggering, and 90°-orthogonal **Clone Parallel Link** for routed `L-Bend`/`Z-Bend` `VIA` links.
+  - LACP / Link Aggregation visual markers (`ring`, `slash`, `double`) with optional or auto-derived `×N` member tag across Editor, Viewer SVG, and GD PNG.
+- **Editor UX Improvements**:
+  - New links default to `5px` width and auto-scale `bits` (`K`/`M`/`G`) bandwidth labels.
+  - `Ctrl/Cmd+A` selects all nodes and free annotations together and translates nodes, both-endpoint link `VIA` points, and annotations with one shared snapped delta.
+  - Interactive click, edit, drag, and canvas-bounds clamping for Map Title and Updated Timestamp directly on the Editor canvas.
+
 ## [1.0.2] - 2026-11-27
 
 ### Added
