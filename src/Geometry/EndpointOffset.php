@@ -28,8 +28,9 @@ final class EndpointOffset
         if (preg_match('/^(NE|NW|SE|SW|N|S|E|W)(\d{1,3})?$/i', $trimmed, $m) === 1) {
             $dir = strtoupper($m[1]);
             $pct = isset($m[2]) ? ((float) $m[2]) / 100.0 : 1.0;
-            $hw = ($node->iconWidth / 2.0) * $pct;
-            $hh = ($node->iconHeight / 2.0) * $pct;
+            $dims = NodeLayout::effectiveDimensions($node);
+            $hw = ($dims['width'] / 2.0) * $pct;
+            $hh = ($dims['height'] / 2.0) * $pct;
 
             $dx = match ($dir) {
                 'E', 'NE', 'SE' => $hw,

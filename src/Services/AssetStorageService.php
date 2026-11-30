@@ -74,6 +74,14 @@ final class AssetStorageService
     }
 
     /**
+     * Absolute directory where admins can drop reusable custom node icon files.
+     */
+    public function iconDropDir(): string
+    {
+        return $this->rendererService->storageBaseDir().'/assets/icons';
+    }
+
+    /**
      * Scan storage/app/weathermap/assets/vendors/ and import any new raster images
      * into the centralized vendor icon library (idempotent via SHA-256 deduplication).
      *
@@ -81,7 +89,25 @@ final class AssetStorageService
      */
     public function syncVendorFolder(?int $userId = null): array
     {
-        $dir = $this->vendorDropDir();
+        return $this->syncKindFolder($this->vendorDropDir(), WeathermapAsset::KIND_VENDOR, $userId);
+    }
+
+    /**
+     * Scan storage/app/weathermap/assets/icons/ and import any new raster images
+     * into the centralized custom node icon library (idempotent via SHA-256 deduplication).
+     *
+     * @return array{imported: int, skipped: int, errors: list<string>, dir: string}
+     */
+    public function syncIconFolder(?int $userId = null): array
+    {
+        return $this->syncKindFolder($this->iconDropDir(), WeathermapAsset::KIND_ICON, $userId);
+    }
+
+    /**
+     * @return array{imported: int, skipped: int, errors: list<string>, dir: string}
+     */
+    private function syncKindFolder(string $dir, string $kind, ?int $userId): array
+    {
         File::ensureDirectoryExists($dir, 0750);
 
         $entries = @scandir($dir);
@@ -89,7 +115,7 @@ final class AssetStorageService
             return [
                 'imported' => 0,
                 'skipped' => 0,
-                'errors' => ['Unable to read vendor icons directory.'],
+                'errors' => ["Unable to read {$kind} icons directory."],
                 'dir' => $dir,
             ];
         }
@@ -112,7 +138,7 @@ final class AssetStorageService
             // Skip canonical sanitized files that are already indexed in the database
             if (preg_match('/^([0-9a-f]{64})\.png$/i', $entry, $matches) === 1) {
                 $existingHash = strtolower($matches[1]);
-                if (WeathermapAsset::query()->where('sha256', $existingHash)->where('kind', WeathermapAsset::KIND_VENDOR)->exists()) {
+                if (WeathermapAsset::query()->where('sha256', $existingHash)->where('kind', $kind)->exists()) {
                     continue;
                 }
             }
@@ -158,7 +184,7 @@ final class AssetStorageService
 
                 $alreadyExists = WeathermapAsset::query()
                     ->where('sha256', $sha256)
-                    ->where('kind', WeathermapAsset::KIND_VENDOR)
+                    ->where('kind', $kind)
                     ->exists();
                 if ($alreadyExists) {
                     $skipped++;
@@ -166,7 +192,7 @@ final class AssetStorageService
                     continue;
                 }
 
-                $this->persistSanitizedPng($sanitizedPng, $sha256, $entry, WeathermapAsset::KIND_VENDOR, $userId);
+                $this->persistSanitizedPng($sanitizedPng, $sha256, $entry, $kind, $userId);
                 $imported++;
             } catch (Throwable $e) {
                 $errors[] = "{$entry}: {$e->getMessage()}";

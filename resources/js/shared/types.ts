@@ -65,20 +65,38 @@ export interface LegendDef {
     fontSize: number;
 }
 
+export type BuiltinIconName =
+    | 'router'
+    | 'switch-l2'
+    | 'switch-l3'
+    | 'firewall'
+    | 'server'
+    | 'cloud'
+    | 'wireless-ap'
+    | 'olt';
+
+export type NodeIconType = 'shape:box' | 'shape:round' | 'builtin' | 'device-os' | 'asset';
+
+export type BundleStyle = 'none' | 'ring' | 'slash' | 'double';
+
 export interface NodeDef {
     id: string;
     label: string;
     x: number;
     y: number;
-    iconType: 'shape:box' | 'shape:round' | 'device-os' | 'asset';
+    iconType: NodeIconType;
     iconAssetId: number | null;
+    builtinIcon?: BuiltinIconName | null;
     deviceOsIcon: string | null;
     iconWidth: number;
     iconHeight: number;
+    autoWidth?: boolean;
     deviceId: number | null;
     labelOffset: string;
     labelFontSize: number;
     labelColor: string;
+    labelBgColor?: string | null;
+    labelBorderColor?: string | null;
     bgColor: string;
     outlineColor: string;
     zOrder: number;
@@ -147,6 +165,8 @@ export interface LinkDef {
     staticLabelTextColor: string;
     vendorIconAssetId: number | null;
     vendorIconSize: number;
+    bundleStyle?: BundleStyle;
+    bundleMembers?: number | null;
 }
 
 export interface MapSettings {
@@ -213,6 +233,16 @@ export interface SceneArrow {
     labelTextColor: string;
 }
 
+export interface SceneBundleMarker {
+    style: BundleStyle;
+    center: Point;
+    ringPolygon: Point[];
+    slashes: Array<{ a: Point; b: Point }>;
+    seams: Point[][];
+    memberText: string | null;
+    memberPos: Point | null;
+}
+
 export interface SceneLink {
     id: string;
     nodeA: string;
@@ -229,6 +259,7 @@ export interface SceneLink {
     inCommentPos?: Point | null;
     outCommentPos?: Point | null;
     staticBadge?: SceneStaticBadge | null;
+    bundleMarker?: SceneBundleMarker | null;
     isDown: boolean;
     isStale: boolean;
     dataTimestamp: number | null;
@@ -245,16 +276,21 @@ export interface SceneNode {
     label: string;
     x: number;
     y: number;
-    iconType: 'shape:box' | 'shape:round' | 'device-os' | 'asset';
+    iconType: NodeIconType;
     iconAssetId: number | null;
     iconAssetUrl: string | null;
+    builtinIcon?: BuiltinIconName | null;
     deviceOsIcon: string | null;
     iconWidth: number;
     iconHeight: number;
+    autoWidth?: boolean;
     deviceId: number | null;
     labelPos: Point;
     labelFontSize: number;
     labelColor: string;
+    showLabelPill?: boolean;
+    labelBgColor?: string | null;
+    labelBorderColor?: string | null;
     bgColor: string;
     outlineColor: string;
     zOrder: number;

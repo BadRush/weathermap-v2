@@ -1,4 +1,87 @@
-import type { AnnotationDef, LinkDef, NodeDef, Point, ScaleDef } from './types';
+import type {
+    AnnotationDef,
+    BuiltinIconName,
+    BundleStyle,
+    LinkDef,
+    NodeDef,
+    Point,
+    ScaleDef,
+    SceneBundleMarker,
+} from './types';
+
+export const BUILTIN_ICONS: ReadonlyArray<{ slug: BuiltinIconName; label: string }> = [
+    { slug: 'router', label: 'Router' },
+    { slug: 'switch-l2', label: 'Switch L2' },
+    { slug: 'switch-l3', label: 'Switch L3' },
+    { slug: 'firewall', label: 'Firewall' },
+    { slug: 'server', label: 'Server' },
+    { slug: 'cloud', label: 'Cloud / WAN' },
+    { slug: 'wireless-ap', label: 'Wireless AP' },
+    { slug: 'olt', label: 'OLT / Optical' },
+];
+
+export function approxNodeLabelWidth(text: string, fontSize: number, bold = true): number {
+    if (!text) return 0;
+    const factor = bold ? 0.64 : 0.6;
+    return Math.max(8, Math.ceil(Array.from(text).length * fontSize * factor));
+}
+
+export function isIconNode(node: { iconType?: string }): boolean {
+    return node.iconType === 'builtin' || node.iconType === 'asset' || node.iconType === 'device-os';
+}
+
+export function effectiveNodeDimensions(node: {
+    iconWidth: number;
+    iconHeight: number;
+    iconType?: string;
+    autoWidth?: boolean;
+    label?: string;
+    labelFontSize?: number;
+    labelOffset?: string;
+}): { width: number; height: number } {
+    const trimmedOffset = (node.labelOffset ?? 'C').trim().toUpperCase();
+    const isCentered = trimmedOffset === '' || trimmedOffset === 'C';
+    const autoW = node.autoWidth !== false;
+    const label = node.label ?? '';
+
+    if (!isIconNode(node) && autoW && label !== '' && isCentered) {
+        const needed = approxNodeLabelWidth(label, node.labelFontSize ?? 11, true) + 20;
+        return {
+            width: Math.min(512, Math.max(node.iconWidth, needed)),
+            height: node.iconHeight,
+        };
+    }
+
+    return {
+        width: node.iconWidth,
+        height: node.iconHeight,
+    };
+}
+
+export function shouldRenderNodeLabelPill(node: {
+    label?: string;
+    labelBgColor?: string | null;
+    iconType?: string;
+    labelOffset?: string;
+}): boolean {
+    const label = node.label ?? '';
+    const bgColor = node.labelBgColor === undefined ? '#0f172a' : node.labelBgColor;
+    if (label === '' || bgColor === null || bgColor === '') {
+        return false;
+    }
+    if (isIconNode(node)) {
+        return true;
+    }
+    const trimmedOffset = (node.labelOffset ?? 'C').trim().toUpperCase();
+    return trimmedOffset !== '' && trimmedOffset !== 'C';
+}
+
+export function nodeLabelPillDimensions(label: string, fontSize: number): { width: number; height: number } {
+    return {
+        width: Math.max(24, approxNodeLabelWidth(label, fontSize, true) + 22),
+        height: fontSize + 8,
+    };
+}
 
 export interface Vector {
     dx: number;
@@ -56,7 +139,10 @@ export function addVector(p: Point, v: Vector, scale = 1): Point {
     return { x: p.x + v.dx * scale, y: p.y + v.dy * scale };
 }
 
-export function resolveEndpointOffset(node: Pick<NodeDef, 'x' | 'y' | 'iconWidth' | 'iconHeight'>, offset: string): Point {
+export function resolveEndpointOffset(
+    node: Pick<NodeDef, 'x' | 'y' | 'iconWidth' | 'iconHeight'> & Partial<NodeDef>,
+    offset: string,
+): Point {
     const trimmed = offset.trim();
     if (trimmed === '' || trimmed.toUpperCase() === 'C') {
         return { x: node.x, y: node.y };
@@ -74,8 +160,9 @@ export function resolveEndpointOffset(node: Pick<NodeDef, 'x' | 'y' | 'iconWidth
     if (compassMatch) {
         const dir = (compassMatch[1] ?? '').toUpperCase();
         const pct = compassMatch[2] ? Number(compassMatch[2]) / 100 : 1;
-        const hw = (node.iconWidth / 2) * pct;
-        const hh = (node.iconHeight / 2) * pct;
+        const dims = effectiveNodeDimensions(node);
+        const hw = (dims.width / 2) * pct;
+        const hh = (dims.height / 2) * pct;
 
         const dx = dir === 'E' || dir === 'NE' || dir === 'SE' ? hw : dir === 'W' || dir === 'NW' || dir === 'SW' ? -hw : 0;
         const dy = dir === 'S' || dir === 'SE' || dir === 'SW' ? hh : dir === 'N' || dir === 'NE' || dir === 'NW' ? -hh : 0;
@@ -267,22 +354,59 @@ export function buildLinkPaths(
     const start = resolveEndpointOffset(nodeA, link.a.offset);
     const end = resolveEndpointOffset(nodeB, link.b.offset);
 
-    const controlPoints: Point[] = [start];
+    let controlPoints: Point[] = [];
 
     if (link.via.length > 0) {
-        for (const v of link.via) {
-            controlPoints.push({ x: v.x, y: v.y });
-        }
-    } else if (parallelCount > 1 && link.a.offset.toUpperCase() === 'C' && link.b.offset.toUpperCase() === 'C') {
-        const mid = lerp(start, end, 0.5);
+        controlPoints = [start, ...link.via.map((v) => ({ x: v.x, y: v.y })), end];
+    } else if (
+        parallelCount > 1 &&
+        link.a.offset.trim().toUpperCase() === 'C' &&
+        link.b.offset.trim().toUpperCase() === 'C'
+    ) {
         const canonicalDir = nodeA.id <= nodeB.id ? vectorTo(start, end) : vectorTo(end, start);
         const norm = normalOf(canonicalDir);
-        const slot = parallelIndex - (parallelCount - 1) / 2;
-        const spacing = Math.max(28, link.width * 4);
-        controlPoints.push(addVector(mid, norm, slot * spacing));
-    }
+        const forward = normalise(vectorTo(start, end));
+        const totalDist = distance(start, end);
 
-    controlPoints.push(end);
+        const slot = parallelIndex - (parallelCount - 1) / 2;
+        const spacing = Math.max(34, link.width * 4.5);
+        const laneOffset = slot * spacing;
+
+        const dimsA = effectiveNodeDimensions(nodeA);
+        const dimsB = effectiveNodeDimensions(nodeB);
+        const hwA = Math.max(0, dimsA.width / 2 - 4);
+        const hhA = Math.max(0, dimsA.height / 2 - 4);
+        const hwB = Math.max(0, dimsB.width / 2 - 4);
+        const hhB = Math.max(0, dimsB.height / 2 - 4);
+
+        const maxAttachA = Math.abs(norm.dx) * hwA + Math.abs(norm.dy) * hhA;
+        const maxAttachB = Math.abs(norm.dx) * hwB + Math.abs(norm.dy) * hhB;
+
+        if (link.viaStyle === 'angled') {
+            if (Math.abs(laneOffset) <= Math.min(maxAttachA, maxAttachB) || totalDist < 60) {
+                const attachA = Math.max(-maxAttachA, Math.min(maxAttachA, laneOffset));
+                const attachB = Math.max(-maxAttachB, Math.min(maxAttachB, laneOffset));
+                controlPoints = [addVector(start, norm, attachA), addVector(end, norm, attachB)];
+            } else {
+                const attachA = Math.max(-maxAttachA, Math.min(maxAttachA, laneOffset));
+                const attachB = Math.max(-maxAttachB, Math.min(maxAttachB, laneOffset));
+                const kneeStep = Math.min(22, totalDist * 0.25);
+                controlPoints = [
+                    addVector(start, norm, attachA),
+                    addVector(addVector(start, forward, kneeStep), norm, laneOffset),
+                    addVector(addVector(end, forward, -kneeStep), norm, laneOffset),
+                    addVector(end, norm, attachB),
+                ];
+            }
+        } else {
+            const attachA = Math.max(-maxAttachA, Math.min(maxAttachA, laneOffset * 0.35));
+            const attachB = Math.max(-maxAttachB, Math.min(maxAttachB, laneOffset * 0.35));
+            const mid = addVector(lerp(start, end, 0.5), norm, laneOffset);
+            controlPoints = [addVector(start, norm, attachA), mid, addVector(end, norm, attachB)];
+        }
+    } else {
+        controlPoints = [start, end];
+    }
 
     const centerline =
         link.viaStyle === 'curved' && controlPoints.length > 2
@@ -575,7 +699,9 @@ export function placeLabelOnCenterline(centerline: Point[], fraction: number): P
     return { x: round3(pt.x), y: round3(pt.y) };
 }
 
-export function placeNodeLabel(node: Pick<NodeDef, 'x' | 'y' | 'iconWidth' | 'iconHeight' | 'labelOffset'>): Point {
+export function placeNodeLabel(
+    node: Pick<NodeDef, 'x' | 'y' | 'iconWidth' | 'iconHeight' | 'labelOffset'> & Partial<NodeDef>,
+): Point {
     const offset = node.labelOffset.trim();
     if (offset === '' || offset.toUpperCase() === 'C') {
         return { x: round3(node.x), y: round3(node.y) };
@@ -589,13 +715,255 @@ export function placeNodeLabel(node: Pick<NodeDef, 'x' | 'y' | 'iconWidth' | 'ic
         };
     }
 
-    const padX = node.iconWidth / 2 + 12;
-    const padY = node.iconHeight / 2 + 12;
+    const dims = effectiveNodeDimensions(node);
+    const padX = dims.width / 2 + 12;
+    const padY = dims.height / 2 + 12;
     const dir = offset.toUpperCase();
     const dx = dir === 'E' || dir === 'NE' || dir === 'SE' ? padX : dir === 'W' || dir === 'NW' || dir === 'SW' ? -padX : 0;
     const dy = dir === 'S' || dir === 'SE' || dir === 'SW' ? padY : dir === 'N' || dir === 'NE' || dir === 'NW' ? -padY : 0;
 
     return { x: round3(node.x + dx), y: round3(node.y + dy) };
+}
+
+export function resolveParallelLabelFractions(
+    inLabelPos: number,
+    outLabelPos: number,
+    parallelIndex: number,
+    parallelCount: number,
+): { inLabelPos: number; outLabelPos: number } {
+    if (parallelCount > 1 && Math.abs(outLabelPos - 0.25) < 0.001 && Math.abs(inLabelPos - 0.75) < 0.001) {
+        if (parallelIndex % 2 === 0) {
+            return { inLabelPos: 0.78, outLabelPos: 0.22 };
+        }
+        return { inLabelPos: 0.69, outLabelPos: 0.31 };
+    }
+    return { inLabelPos, outLabelPos };
+}
+
+export function clampLabelFractionOutsideNodes(
+    centerline: Point[],
+    fraction: number,
+    nodeA: Pick<NodeDef, 'x' | 'y' | 'iconWidth' | 'iconHeight'> & Partial<NodeDef>,
+    nodeB: Pick<NodeDef, 'x' | 'y' | 'iconWidth' | 'iconHeight'> & Partial<NodeDef>,
+    splitPos = 0.5,
+): number {
+    if (centerline.length < 2) {
+        return fraction;
+    }
+
+    const dimsA = effectiveNodeDimensions(nodeA);
+    const dimsB = effectiveNodeDimensions(nodeB);
+    const padX = 22;
+    const padY = 12;
+
+    if (fraction < splitPos) {
+        const maxF = Math.max(fraction, splitPos - 0.07);
+        let f = fraction;
+        while (f < maxF) {
+            const pt = placeLabelOnCenterline(centerline, f);
+            const insideA =
+                Math.abs(pt.x - nodeA.x) < dimsA.width / 2 + padX && Math.abs(pt.y - nodeA.y) < dimsA.height / 2 + padY;
+            if (!insideA) break;
+            f = Math.min(maxF, f + 0.02);
+        }
+        return round3(f);
+    }
+
+    if (fraction > splitPos) {
+        const minF = Math.min(fraction, splitPos + 0.07);
+        let f = fraction;
+        while (f > minF) {
+            const pt = placeLabelOnCenterline(centerline, f);
+            const insideB =
+                Math.abs(pt.x - nodeB.x) < dimsB.width / 2 + padX && Math.abs(pt.y - nodeB.y) < dimsB.height / 2 + padY;
+            if (!insideB) break;
+            f = Math.max(minF, f - 0.02);
+        }
+        return round3(f);
+    }
+
+    return fraction;
+}
+
+export function buildBundleMarker(
+    link: {
+        bundleStyle?: BundleStyle;
+        bundleMembers?: number | null;
+        splitPos: number;
+        width: number;
+        arrowStyle: 'classic' | 'compact';
+        target: { terms: unknown[] };
+    },
+    centerline: Point[],
+    outSpine: Point[],
+    inSpine: Point[],
+): SceneBundleMarker | null {
+    const style = link.bundleStyle ?? 'none';
+    if (style === 'none' || centerline.length < 2) {
+        return null;
+    }
+
+    const splitPos = Math.max(0.1, Math.min(0.9, link.splitPos));
+    const center = pointAtFraction(centerline, splitPos);
+    const before = pointAtFraction(centerline, Math.max(0, splitPos - 0.02));
+    const after = pointAtFraction(centerline, Math.min(1, splitPos + 0.02));
+    let tangent = normalise(vectorTo(before, after));
+    if (vectorLength(tangent) < 1e-6) {
+        tangent = { dx: 1, dy: 0 };
+    }
+    const normal = normalOf(tangent);
+
+    const rMinor = Math.max(6, link.width * 0.85);
+    const rMajor = Math.max(12, link.width * 1.85);
+
+    const termCount = link.target?.terms?.length ?? 0;
+    const effectiveMembers = link.bundleMembers ?? (termCount >= 2 ? Math.min(32, termCount) : null);
+
+    const ringPolygon: Point[] = [];
+    const slashes: Array<{ a: Point; b: Point }> = [];
+    const seams: Point[][] = [];
+
+    if (style === 'ring') {
+        const steps = 24;
+        for (let k = 0; k < steps; k++) {
+            const theta = (2 * Math.PI * k) / steps;
+            const pt = addVector(
+                addVector(center, tangent, rMinor * Math.cos(theta)),
+                normal,
+                rMajor * Math.sin(theta),
+            );
+            ringPolygon.push({ x: round3(pt.x), y: round3(pt.y) });
+        }
+    } else if (style === 'slash') {
+        const tickCount = Math.max(2, Math.min(4, effectiveMembers ?? 2));
+        const halfLen = Math.max(8.5, link.width * 1.35);
+        const spacing = 5.5;
+        for (let i = 0; i < tickCount; i++) {
+            const slot = i - (tickCount - 1) / 2;
+            const tickCenter = addVector(center, tangent, slot * spacing);
+            const a = addVector(addVector(tickCenter, tangent, -halfLen * 0.45), normal, -halfLen);
+            const b = addVector(addVector(tickCenter, tangent, halfLen * 0.45), normal, halfLen);
+            slashes.push({
+                a: { x: round3(a.x), y: round3(a.y) },
+                b: { x: round3(b.x), y: round3(b.y) },
+            });
+        }
+    } else if (style === 'double') {
+        const headLength = link.arrowStyle === 'compact' ? link.width * 1.8 : link.width * 2.5;
+        for (const spine of [outSpine, inSpine]) {
+            if (spine.length >= 2 && polylineLength(spine) > headLength + 1) {
+                const trimmed = trimEnd(spine, headLength).spine;
+                if (trimmed.length >= 2) {
+                    seams.push(trimmed.map((p) => ({ x: round3(p.x), y: round3(p.y) })));
+                }
+            }
+        }
+    }
+
+    const memberText = effectiveMembers !== null ? `×${effectiveMembers}` : null;
+    const memberPt = effectiveMembers !== null ? addVector(center, normal, rMajor + 9) : null;
+
+    return {
+        style,
+        center: { x: round3(center.x), y: round3(center.y) },
+        ringPolygon,
+        slashes,
+        seams,
+        memberText,
+        memberPos: memberPt ? { x: round3(memberPt.x), y: round3(memberPt.y) } : null,
+    };
+}
+
+export function cloneParallelRoutedLink(
+    source: LinkDef,
+    nodeA: NodeDef,
+    nodeB: NodeDef,
+    existingSiblingIndex: number,
+    newId: string,
+): LinkDef {
+    const cloned: LinkDef = JSON.parse(JSON.stringify(source)) as LinkDef;
+    cloned.id = newId;
+
+    if (source.via.length === 0) {
+        cloned.via = [];
+        return cloned;
+    }
+
+    const stepIndex = Math.max(1, existingSiblingIndex);
+    const sign = stepIndex % 2 === 1 ? 1 : -1;
+    const offsetPx = sign * Math.ceil(stepIndex / 2) * 24;
+
+    const startPt = resolveEndpointOffset(nodeA, source.a.offset);
+    const endPt = resolveEndpointOffset(nodeB, source.b.offset);
+    const pts: Point[] = [startPt, ...source.via.map((v) => ({ x: v.x, y: v.y })), endPt];
+    const m = pts.length;
+
+    const shiftedVia: Point[] = [];
+    for (let k = 1; k <= m - 2; k++) {
+        const u1 = normalise(vectorTo(pts[k - 1]!, pts[k]!));
+        const u2 = normalise(vectorTo(pts[k]!, pts[k + 1]!));
+        const n1 = normalOf(u1);
+        const n2 = normalOf(u2);
+        const sumN = { dx: n1.dx + n2.dx, dy: n1.dy + n2.dy };
+        const denom = Math.max(0.35, 1 + dot(n1, n2));
+        const scale = offsetPx / denom;
+        shiftedVia.push({
+            x: Math.round(pts[k]!.x + sumN.dx * scale),
+            y: Math.round(pts[k]!.y + sumN.dy * scale),
+        });
+    }
+
+    const fmtOffset = (dx: number, dy: number): string => {
+        if (dx === 0 && dy === 0) return 'C';
+        return `${dx >= 0 ? '+' : ''}${dx}:${dy >= 0 ? '+' : ''}${dy}`;
+    };
+
+    // Align start endpoint & optional 90° step-out
+    const uStart = normalise(vectorTo(pts[0]!, pts[1]!));
+    const nStart = normalOf(uStart);
+    const idealStart = addVector(pts[0]!, nStart, offsetPx);
+    const relStartX = Math.round(idealStart.x - nodeA.x);
+    const relStartY = Math.round(idealStart.y - nodeA.y);
+    const dimsA = effectiveNodeDimensions(nodeA);
+    const maxDxA = Math.max(0, Math.floor(dimsA.width / 2) - 4);
+    const maxDyA = Math.max(0, Math.floor(dimsA.height / 2) - 4);
+    const clampedDxA = Math.max(-maxDxA, Math.min(maxDxA, relStartX));
+    const clampedDyA = Math.max(-maxDyA, Math.min(maxDyA, relStartY));
+    cloned.a = { nodeId: source.a.nodeId, offset: fmtOffset(clampedDxA, clampedDyA) };
+
+    const prefixVias: Point[] = [];
+    if (clampedDxA !== relStartX || clampedDyA !== relStartY) {
+        const attachA = { x: nodeA.x + clampedDxA, y: nodeA.y + clampedDyA };
+        prefixVias.push(
+            { x: Math.round(attachA.x + uStart.dx * 20), y: Math.round(attachA.y + uStart.dy * 20) },
+            { x: Math.round(idealStart.x + uStart.dx * 20), y: Math.round(idealStart.y + uStart.dy * 20) },
+        );
+    }
+
+    // Align end endpoint & optional 90° step-in
+    const uEnd = normalise(vectorTo(pts[m - 2]!, pts[m - 1]!));
+    const nEnd = normalOf(uEnd);
+    const idealEnd = addVector(pts[m - 1]!, nEnd, offsetPx);
+    const relEndX = Math.round(idealEnd.x - nodeB.x);
+    const relEndY = Math.round(idealEnd.y - nodeB.y);
+    const dimsB = effectiveNodeDimensions(nodeB);
+    const maxDxB = Math.max(0, Math.floor(dimsB.width / 2) - 4);
+    const maxDyB = Math.max(0, Math.floor(dimsB.height / 2) - 4);
+    const clampedDxB = Math.max(-maxDxB, Math.min(maxDxB, relEndX));
+    const clampedDyB = Math.max(-maxDyB, Math.min(maxDyB, relEndY));
+    cloned.b = { nodeId: source.b.nodeId, offset: fmtOffset(clampedDxB, clampedDyB) };
+
+    const suffixVias: Point[] = [];
+    if (clampedDxB !== relEndX || clampedDyB !== relEndY) {
+        const attachB = { x: nodeB.x + clampedDxB, y: nodeB.y + clampedDyB };
+        suffixVias.push(
+            { x: Math.round(idealEnd.x - uEnd.dx * 20), y: Math.round(idealEnd.y - uEnd.dy * 20) },
+            { x: Math.round(attachB.x - uEnd.dx * 20), y: Math.round(attachB.y - uEnd.dy * 20) },
+        );
+    }
+
+    cloned.via = [...prefixVias, ...shiftedVia, ...suffixVias];
+    return cloned;
 }
 
 export function rgbToHex(rgb: [number, number, number]): string {

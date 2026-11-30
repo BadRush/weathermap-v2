@@ -6,20 +6,27 @@ import {
     type GroupDragSnapshot,
     applyGroupTranslation,
     buildArrowPolygon,
+    buildBundleMarker,
     buildLinkPaths,
     buildOrthogonalRoute,
     captureGroupDragSnapshot,
+    clampLabelFractionOutsideNodes,
     classicDefaultScale,
+    cloneParallelRoutedLink,
     computeGroupMoveDelta,
+    effectiveNodeDimensions,
     findNearestSegmentIndex,
     lerp,
+    nodeLabelPillDimensions,
     placeLabelOnCenterline,
     placeNodeLabel,
     polygonToSvgPoints,
     resolveEndpointOffset,
+    resolveParallelLabelFractions,
     resolveScaleColor,
     rgbToHex,
     selectItemsInMarquee,
+    shouldRenderNodeLabelPill,
     snapOrthogonal,
 } from '../shared/geometry';
 import { approxTextWidth, layoutAnnotation, layoutStaticBadge } from '../shared/layout';
@@ -183,8 +190,22 @@ const previewLinks = computed(() => {
             const paths = buildLinkPaths(link, nodeA, nodeB, idx, siblings.length);
             const outPoly = buildArrowPolygon(paths.outSpine, link.width, link.arrowStyle);
             const inPoly = buildArrowPolygon(paths.inSpine, link.width, link.arrowStyle);
-            const outLabelPos = placeLabelOnCenterline(paths.centerline, link.outLabelPos);
-            const inLabelPos = placeLabelOnCenterline(paths.centerline, link.inLabelPos);
+            const isDefaultLabelPos = Math.abs(link.outLabelPos - 0.25) < 0.001 && Math.abs(link.inLabelPos - 0.75) < 0.001;
+            const labelFractions = resolveParallelLabelFractions(
+                link.inLabelPos,
+                link.outLabelPos,
+                idx,
+                siblings.length,
+            );
+            const outFrac = isDefaultLabelPos
+                ? clampLabelFractionOutsideNodes(paths.centerline, labelFractions.outLabelPos, nodeA, nodeB, link.splitPos)
+                : labelFractions.outLabelPos;
+            const inFrac = isDefaultLabelPos
+                ? clampLabelFractionOutsideNodes(paths.centerline, labelFractions.inLabelPos, nodeA, nodeB, link.splitPos)
+                : labelFractions.inLabelPos;
+            const outLabelPos = placeLabelOnCenterline(paths.centerline, outFrac);
+            const inLabelPos = placeLabelOnCenterline(paths.centerline, inFrac);
+            const bundleMarker = buildBundleMarker(link, paths.centerline, paths.outSpine, paths.inSpine);
             const badgeAnchor = placeLabelOnCenterline(paths.centerline, link.staticLabelPos ?? 0.5);
             const hasBadge = Boolean(link.staticLabel) || link.vendorIconAssetId !== null;
             const badgePos = {
@@ -216,6 +237,7 @@ const previewLinks = computed(() => {
                 outPreviewWidth: Math.max(32, approxTextWidth(outPreviewLabel, 8, true) + 10),
                 inPreviewWidth: Math.max(32, approxTextWidth(inPreviewLabel, 8, true) + 10),
                 isGroupSelected: selectedSet.has(link.a.nodeId) && selectedSet.has(link.b.nodeId),
+                bundleMarker,
                 badgeAnchor,
                 badgeLayout,
                 outCommentPos: link.outComment ? { x: outLabelPos.x, y: outLabelPos.y + link.bwFontSize + 10 } : null,
@@ -223,6 +245,30 @@ const previewLinks = computed(() => {
             };
         })
         .filter((item): item is NonNullable<typeof item> => item !== null);
+});
+
+const previewNodes = computed(() => {
+    if (!doc.value) return [];
+    return doc.value.nodes.map((node) => {
+        const dims = effectiveNodeDimensions(node);
+        const labelPos = placeNodeLabel(node);
+        const showPill = shouldRenderNodeLabelPill(node);
+        const pillDims = nodeLabelPillDimensions(node.label, node.labelFontSize);
+        let iconUrl: string | null = null;
+        if (node.iconType === 'asset' && node.iconAssetId) {
+            iconUrl = `/weathermap/api/assets/${node.iconAssetId}`;
+        } else if (node.iconType === 'builtin' || node.iconType === 'device-os') {
+            iconUrl = `/weathermap/assets/icons/${node.builtinIcon || 'router'}.png`;
+        }
+        return {
+            node,
+            dims,
+            labelPos,
+            showPill,
+            pillDims,
+            iconUrl,
+        };
+    });
 });
 
 const previewAnnotations = computed(() => {
@@ -306,6 +352,13 @@ async function loadMap(): Promise<void> {
         const normalizedDoc: MapDocument = {
             ...res.map.document,
             annotations: Array.isArray(res.map.document.annotations) ? res.map.document.annotations : [],
+            nodes: res.map.document.nodes.map((node) => ({
+                ...node,
+                autoWidth: node.autoWidth ?? true,
+                builtinIcon: node.builtinIcon ?? null,
+                labelBgColor: node.labelBgColor === undefined ? '#0f172a' : node.labelBgColor,
+                labelBorderColor: node.labelBorderColor === undefined ? '#334155' : node.labelBorderColor,
+            })),
             links: res.map.document.links.map((link) => ({
                 ...link,
                 staticLabel: link.staticLabel ?? '',
@@ -317,6 +370,8 @@ async function loadMap(): Promise<void> {
                 staticLabelTextColor: link.staticLabelTextColor ?? '#e2e8f0',
                 vendorIconAssetId: link.vendorIconAssetId ?? null,
                 vendorIconSize: link.vendorIconSize ?? 16,
+                bundleStyle: link.bundleStyle ?? 'none',
+                bundleMembers: link.bundleMembers ?? null,
             })),
         };
         doc.value = normalizedDoc;
@@ -457,13 +512,17 @@ function onCanvasMouseDown(e: MouseEvent): void {
             y: snap(pt.y),
             iconType: 'shape:box',
             iconAssetId: null,
+            builtinIcon: null,
             deviceOsIcon: null,
             iconWidth: 84,
             iconHeight: 38,
+            autoWidth: true,
             deviceId: null,
             labelOffset: 'C',
             labelFontSize: 11,
             labelColor: '#f8fafc',
+            labelBgColor: '#0f172a',
+            labelBorderColor: '#334155',
             bgColor: '#1e293b',
             outlineColor: '#38bdf8',
             zOrder: 600,
@@ -586,6 +645,8 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
                 staticLabelTextColor: '#e2e8f0',
                 vendorIconAssetId: null,
                 vendorIconSize: 16,
+                bundleStyle: 'none',
+                bundleMembers: null,
             });
             linkStartNodeId.value = null;
             draftLinkWaypoints.value = [];
@@ -811,6 +872,54 @@ function addViaMidpoint(): void {
     commitHistory();
 }
 
+function onCloneParallelLink(): void {
+    if (!selectedLink.value || !doc.value) return;
+    const src = selectedLink.value;
+    const nodeA = doc.value.nodes.find((n) => n.id === src.a.nodeId);
+    const nodeB = doc.value.nodes.find((n) => n.id === src.b.nodeId);
+    if (!nodeA || !nodeB) return;
+
+    const siblings = doc.value.links.filter(
+        (l) =>
+            (l.a.nodeId === src.a.nodeId && l.b.nodeId === src.b.nodeId) ||
+            (l.a.nodeId === src.b.nodeId && l.b.nodeId === src.a.nodeId),
+    );
+    const baseId = src.id.replace(/_p\d+$/, '');
+    let suffix = siblings.length + 1;
+    let newId = `${baseId}_p${suffix}`;
+    while (doc.value.links.some((l) => l.id === newId)) {
+        suffix += 1;
+        newId = `${baseId}_p${suffix}`;
+    }
+
+    let routeTemplate: LinkDef = src;
+    if (src.via.length > 0) {
+        const firstRouted = siblings.find((l) => l.via.length > 0) ?? src;
+        if (firstRouted.a.nodeId === src.a.nodeId && firstRouted.b.nodeId === src.b.nodeId) {
+            routeTemplate = {
+                ...src,
+                a: { ...firstRouted.a },
+                b: { ...firstRouted.b },
+                via: firstRouted.via.map((v) => ({ x: v.x, y: v.y })),
+            };
+        } else {
+            routeTemplate = {
+                ...src,
+                a: { nodeId: src.a.nodeId, offset: firstRouted.b.offset },
+                b: { nodeId: src.b.nodeId, offset: firstRouted.a.offset },
+                via: [...firstRouted.via].reverse().map((v) => ({ x: v.x, y: v.y })),
+            };
+        }
+    }
+
+    const cloned = cloneParallelRoutedLink(routeTemplate, nodeA, nodeB, siblings.length, newId);
+    doc.value.links.push(cloned);
+    selectedLinkId.value = cloned.id;
+    selectedViaIndex.value = null;
+    commitHistory();
+    showToast(`Cloned parallel link (${cloned.id})`);
+}
+
 function onLegendMouseDown(e: MouseEvent): void {
     if (!doc.value) return;
     e.stopPropagation();
@@ -1034,6 +1143,13 @@ function onAssetSelected(asset: AssetItem): void {
     } else if (selectedNode.value) {
         selectedNode.value.iconType = 'asset';
         selectedNode.value.iconAssetId = asset.id;
+        if ((selectedNode.value.labelOffset || 'C').trim().toUpperCase() === 'C') {
+            selectedNode.value.labelOffset = 'S';
+        }
+        if (selectedNode.value.iconWidth === 84 && selectedNode.value.iconHeight === 38) {
+            selectedNode.value.iconWidth = 48;
+            selectedNode.value.iconHeight = 48;
+        }
         commitHistory();
     }
 }
@@ -1264,6 +1380,7 @@ onBeforeUnmount(() => {
                             <g
                                 v-for="item in previewLinks"
                                 :key="item.link.id"
+                                :data-link-id="item.link.id"
                                 @click="onLinkClick(item.link, $event)"
                                 @dblclick="onLinkDoubleClick(item.link, $event)"
                             >
@@ -1283,6 +1400,82 @@ onBeforeUnmount(() => {
                                     :stroke-width="selectedLinkId === item.link.id ? 2.5 : item.isGroupSelected ? 2 : 1"
                                     style="cursor: pointer"
                                 />
+
+                                <!-- Live LACP / Bundle Marker Preview -->
+                                <g v-if="item.bundleMarker" data-testid="editor-bundle-marker" pointer-events="none">
+                                    <template v-if="item.bundleMarker.style === 'ring' && item.bundleMarker.ringPolygon.length >= 3">
+                                        <polygon
+                                            :points="polygonToSvgPoints(item.bundleMarker.ringPolygon)"
+                                            fill="none"
+                                            :stroke="item.link.outlineColor"
+                                            stroke-width="4"
+                                            stroke-linejoin="round"
+                                        />
+                                        <polygon
+                                            :points="polygonToSvgPoints(item.bundleMarker.ringPolygon)"
+                                            fill="none"
+                                            stroke="#38bdf8"
+                                            stroke-width="2"
+                                            stroke-linejoin="round"
+                                        />
+                                    </template>
+                                    <template v-else-if="item.bundleMarker.style === 'slash'">
+                                        <g v-for="(tick, tIdx) in item.bundleMarker.slashes" :key="`eslash-${tIdx}`">
+                                            <line
+                                                :x1="tick.a.x"
+                                                :y1="tick.a.y"
+                                                :x2="tick.b.x"
+                                                :y2="tick.b.y"
+                                                :stroke="item.link.outlineColor"
+                                                stroke-width="4"
+                                                stroke-linecap="round"
+                                            />
+                                            <line
+                                                :x1="tick.a.x"
+                                                :y1="tick.a.y"
+                                                :x2="tick.b.x"
+                                                :y2="tick.b.y"
+                                                stroke="#f8fafc"
+                                                stroke-width="2"
+                                                stroke-linecap="round"
+                                            />
+                                        </g>
+                                    </template>
+                                    <template v-else-if="item.bundleMarker.style === 'double'">
+                                        <polyline
+                                            v-for="(seam, sIdx) in item.bundleMarker.seams"
+                                            :key="`eseam-${sIdx}`"
+                                            :points="polygonToSvgPoints(seam)"
+                                            fill="none"
+                                            :stroke="item.link.outlineColor"
+                                            stroke-width="1.6"
+                                            stroke-linecap="round"
+                                            stroke-linejoin="round"
+                                        />
+                                    </template>
+                                    <g v-if="item.bundleMarker.memberText && item.bundleMarker.memberPos">
+                                        <rect
+                                            :x="item.bundleMarker.memberPos.x - 13"
+                                            :y="item.bundleMarker.memberPos.y - 7"
+                                            width="26"
+                                            height="14"
+                                            rx="3"
+                                            fill="#0f172a"
+                                            :stroke="item.link.outlineColor"
+                                        />
+                                        <text
+                                            :x="item.bundleMarker.memberPos.x"
+                                            :y="item.bundleMarker.memberPos.y"
+                                            text-anchor="middle"
+                                            dominant-baseline="central"
+                                            font-size="8"
+                                            font-weight="700"
+                                            fill="#bae6fd"
+                                        >
+                                            {{ item.bundleMarker.memberText }}
+                                        </text>
+                                    </g>
+                                </g>
 
                                 <g v-if="item.link.bwLabel !== 'none'" pointer-events="none">
                                     <rect
@@ -1493,52 +1686,80 @@ onBeforeUnmount(() => {
 
                             <!-- Nodes -->
                             <g
-                                v-for="node in doc.nodes"
-                                :key="node.id"
-                                :data-node-id="node.id"
+                                v-for="nItem in previewNodes"
+                                :key="nItem.node.id"
+                                :data-node-id="nItem.node.id"
                                 style="cursor: grab"
-                                @mousedown="onNodeMouseDown(node, $event)"
+                                @mousedown="onNodeMouseDown(nItem.node, $event)"
                             >
-                                <image
-                                    v-if="node.iconType === 'asset' && node.iconAssetId"
-                                    :href="`/weathermap/api/assets/${node.iconAssetId}`"
-                                    :x="node.x - node.iconWidth / 2"
-                                    :y="node.y - node.iconHeight / 2"
-                                    :width="node.iconWidth"
-                                    :height="node.iconHeight"
-                                />
+                                <template v-if="nItem.iconUrl">
+                                    <rect
+                                        v-if="selectedNodeIds.includes(nItem.node.id) || linkStartNodeId === nItem.node.id"
+                                        :x="nItem.node.x - nItem.dims.width / 2 - 4"
+                                        :y="nItem.node.y - nItem.dims.height / 2 - 4"
+                                        :width="nItem.dims.width + 8"
+                                        :height="nItem.dims.height + 8"
+                                        rx="6"
+                                        fill="rgba(56,189,248,0.1)"
+                                        stroke="#38bdf8"
+                                        stroke-width="1.8"
+                                        stroke-dasharray="4 3"
+                                    />
+                                    <image
+                                        :href="nItem.iconUrl"
+                                        :x="nItem.node.x - nItem.dims.width / 2"
+                                        :y="nItem.node.y - nItem.dims.height / 2"
+                                        :width="nItem.dims.width"
+                                        :height="nItem.dims.height"
+                                        preserveAspectRatio="xMidYMid meet"
+                                    />
+                                </template>
                                 <ellipse
-                                    v-else-if="node.iconType === 'shape:round'"
-                                    :cx="node.x"
-                                    :cy="node.y"
-                                    :rx="node.iconWidth / 2"
-                                    :ry="node.iconHeight / 2"
-                                    :fill="node.bgColor"
-                                    :stroke="selectedNodeIds.includes(node.id) || linkStartNodeId === node.id ? '#38bdf8' : node.outlineColor"
-                                    :stroke-width="selectedNodeIds.includes(node.id) || linkStartNodeId === node.id ? 2.5 : 1.5"
+                                    v-else-if="nItem.node.iconType === 'shape:round'"
+                                    :cx="nItem.node.x"
+                                    :cy="nItem.node.y"
+                                    :rx="nItem.dims.width / 2"
+                                    :ry="nItem.dims.height / 2"
+                                    :fill="nItem.node.bgColor"
+                                    :stroke="selectedNodeIds.includes(nItem.node.id) || linkStartNodeId === nItem.node.id ? '#38bdf8' : nItem.node.outlineColor"
+                                    :stroke-width="selectedNodeIds.includes(nItem.node.id) || linkStartNodeId === nItem.node.id ? 2.5 : 1.5"
                                 />
                                 <rect
                                     v-else
-                                    :x="node.x - node.iconWidth / 2"
-                                    :y="node.y - node.iconHeight / 2"
-                                    :width="node.iconWidth"
-                                    :height="node.iconHeight"
+                                    :x="nItem.node.x - nItem.dims.width / 2"
+                                    :y="nItem.node.y - nItem.dims.height / 2"
+                                    :width="nItem.dims.width"
+                                    :height="nItem.dims.height"
                                     rx="6"
-                                    :fill="node.bgColor"
-                                    :stroke="selectedNodeIds.includes(node.id) || linkStartNodeId === node.id ? '#38bdf8' : node.outlineColor"
-                                    :stroke-width="selectedNodeIds.includes(node.id) || linkStartNodeId === node.id ? 2.5 : 1.5"
+                                    :fill="nItem.node.bgColor"
+                                    :stroke="selectedNodeIds.includes(nItem.node.id) || linkStartNodeId === nItem.node.id ? '#38bdf8' : nItem.node.outlineColor"
+                                    :stroke-width="selectedNodeIds.includes(nItem.node.id) || linkStartNodeId === nItem.node.id ? 2.5 : 1.5"
+                                />
+                                <rect
+                                    v-if="nItem.node.label && nItem.showPill && nItem.node.labelBgColor"
+                                    data-testid="editor-node-pill"
+                                    :x="nItem.labelPos.x - nItem.pillDims.width / 2"
+                                    :y="nItem.labelPos.y - nItem.pillDims.height / 2"
+                                    :width="nItem.pillDims.width"
+                                    :height="nItem.pillDims.height"
+                                    rx="4"
+                                    :fill="nItem.node.labelBgColor"
+                                    :stroke="selectedNodeIds.includes(nItem.node.id) ? '#38bdf8' : (nItem.node.labelBorderColor ?? 'none')"
+                                    :stroke-width="selectedNodeIds.includes(nItem.node.id) ? 1.5 : (nItem.node.labelBorderColor ? 1 : 0)"
+                                    pointer-events="none"
                                 />
                                 <text
-                                    :x="placeNodeLabel(node).x"
-                                    :y="placeNodeLabel(node).y"
+                                    v-if="nItem.node.label"
+                                    :x="nItem.labelPos.x"
+                                    :y="nItem.labelPos.y"
                                     text-anchor="middle"
                                     dominant-baseline="central"
-                                    :font-size="node.labelFontSize"
+                                    :font-size="nItem.node.labelFontSize"
                                     font-weight="700"
-                                    :fill="node.labelColor"
+                                    :fill="nItem.node.labelColor"
                                     pointer-events="none"
                                 >
-                                    {{ node.label }}
+                                    {{ nItem.node.label }}
                                 </text>
                             </g>
 
@@ -1709,6 +1930,7 @@ onBeforeUnmount(() => {
                     @select-via="selectedViaIndex = $event"
                     @apply-route="applyRoutePreset"
                     @add-via-midpoint="addViaMidpoint"
+                    @clone-parallel-link="onCloneParallelLink"
                     @update:png-enabled="pngEnabled = $event; dirty = true"
                 />
             </template>

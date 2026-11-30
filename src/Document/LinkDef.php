@@ -20,6 +20,14 @@ final readonly class LinkDef
 
     public const string BWLABEL_NONE = 'none';
 
+    public const string BUNDLE_NONE = 'none';
+
+    public const string BUNDLE_RING = 'ring';
+
+    public const string BUNDLE_SLASH = 'slash';
+
+    public const string BUNDLE_DOUBLE = 'double';
+
     /**
      * @param  list<ViaPoint>  $via
      */
@@ -53,6 +61,8 @@ final readonly class LinkDef
         public string $staticLabelTextColor = '#e2e8f0',
         public ?int $vendorIconAssetId = null,
         public int $vendorIconSize = 16,
+        public string $bundleStyle = self::BUNDLE_NONE,
+        public ?int $bundleMembers = null,
     ) {}
 
     /**
@@ -84,6 +94,15 @@ final readonly class LinkDef
             $bwLabel = self::BWLABEL_BITS;
         }
 
+        $bundleStyle = is_string($data['bundleStyle'] ?? null) ? $data['bundleStyle'] : self::BUNDLE_NONE;
+        if (! in_array($bundleStyle, [self::BUNDLE_NONE, self::BUNDLE_RING, self::BUNDLE_SLASH, self::BUNDLE_DOUBLE], true)) {
+            $bundleStyle = self::BUNDLE_NONE;
+        }
+
+        $bundleMembers = isset($data['bundleMembers']) && is_numeric($data['bundleMembers'])
+            ? max(2, min(32, (int) $data['bundleMembers']))
+            : null;
+
         return new self(
             id: is_string($data['id'] ?? null) && $data['id'] !== '' ? $data['id'] : 'link',
             a: LinkEndpoint::fromArray(is_array($data['a'] ?? null) ? $data['a'] : []),
@@ -114,6 +133,8 @@ final readonly class LinkDef
             staticLabelTextColor: is_string($data['staticLabelTextColor'] ?? null) ? $data['staticLabelTextColor'] : '#e2e8f0',
             vendorIconAssetId: isset($data['vendorIconAssetId']) && is_numeric($data['vendorIconAssetId']) ? (int) $data['vendorIconAssetId'] : null,
             vendorIconSize: max(12, min(40, (int) ($data['vendorIconSize'] ?? 16))),
+            bundleStyle: $bundleStyle,
+            bundleMembers: $bundleMembers,
         );
     }
 
@@ -152,6 +173,8 @@ final readonly class LinkDef
             'staticLabelTextColor' => $this->staticLabelTextColor,
             'vendorIconAssetId' => $this->vendorIconAssetId,
             'vendorIconSize' => $this->vendorIconSize,
+            'bundleStyle' => $this->bundleStyle,
+            'bundleMembers' => $this->bundleMembers,
         ];
     }
 }

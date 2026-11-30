@@ -12,8 +12,10 @@ use BadRush\Weathermap\Document\LinkDef;
 use BadRush\Weathermap\Document\MapDocument;
 use BadRush\Weathermap\Document\NodeDef;
 use BadRush\Weathermap\Geometry\ArrowBuilder;
+use BadRush\Weathermap\Geometry\BundleMarkerBuilder;
 use BadRush\Weathermap\Geometry\LabelPlacer;
 use BadRush\Weathermap\Geometry\LinkPathBuilder;
+use BadRush\Weathermap\Geometry\NodeLayout;
 use BadRush\Weathermap\Geometry\Point;
 use BadRush\Weathermap\Geometry\ScaleResolver;
 use BadRush\Weathermap\Support\LibreNmsBridge;
@@ -84,8 +86,22 @@ final class SceneBuilder
             $outColor = ScaleResolver::resolveColor($scale, $outPct, $reading->isDown, $reading->isStale);
             $inColor = ScaleResolver::resolveColor($scale, $inPct, $reading->isDown, $reading->isStale);
 
-            $outLabelPt = LabelPlacer::onCenterline($paths['centerline'], $link->outLabelPos);
-            $inLabelPt = LabelPlacer::onCenterline($paths['centerline'], $link->inLabelPos);
+            $isDefaultLabelPos = abs($link->outLabelPos - 0.25) < 0.001 && abs($link->inLabelPos - 0.75) < 0.001;
+            $labelFractions = LabelPlacer::resolveParallelLabelFractions(
+                $link->inLabelPos,
+                $link->outLabelPos,
+                $parallelIndex,
+                $parallelCount,
+            );
+            $outFrac = $isDefaultLabelPos
+                ? LabelPlacer::clampFractionOutsideNodes($paths['centerline'], $labelFractions['outLabelPos'], $nodeA, $nodeB, $link->splitPos)
+                : $labelFractions['outLabelPos'];
+            $inFrac = $isDefaultLabelPos
+                ? LabelPlacer::clampFractionOutsideNodes($paths['centerline'], $labelFractions['inLabelPos'], $nodeA, $nodeB, $link->splitPos)
+                : $labelFractions['inLabelPos'];
+            $outLabelPt = LabelPlacer::onCenterline($paths['centerline'], $outFrac);
+            $inLabelPt = LabelPlacer::onCenterline($paths['centerline'], $inFrac);
+            $bundleMarker = BundleMarkerBuilder::build($link, $paths['centerline'], $paths['outSpine'], $paths['inSpine']);
 
             $outLabelText = BandwidthFormatter::formatLinkLabel($link->bwLabel, $reading->outBps, $outPct, $reading->isDown, $reading->isStale);
             $inLabelText = BandwidthFormatter::formatLinkLabel($link->bwLabel, $reading->inBps, $inPct, $reading->isDown, $reading->isStale);
@@ -164,6 +180,7 @@ final class SceneBuilder
                 'inCommentPos' => $inCommentPos,
                 'outCommentPos' => $outCommentPos,
                 'staticBadge' => $staticBadge,
+                'bundleMarker' => $bundleMarker,
                 'isDown' => $reading->isDown,
                 'isStale' => $reading->isStale,
                 'dataTimestamp' => $reading->timestamp,
@@ -201,10 +218,21 @@ final class SceneBuilder
                 }
             }
 
+            $effectiveDims = NodeLayout::effectiveDimensions($node);
             $labelPos = LabelPlacer::forNode($node);
             $infoUrl = $node->infoUrl;
             if ($infoUrl === null && $node->deviceId !== null) {
                 $infoUrl = "/device/device={$node->deviceId}/";
+            }
+
+            $builtinSlug = null;
+            $iconAssetUrl = null;
+            if ($node->iconType === NodeDef::ICON_ASSET && $node->iconAssetId !== null) {
+                $iconAssetUrl = "/weathermap/api/assets/{$node->iconAssetId}";
+            } elseif ($node->iconType === NodeDef::ICON_BUILTIN || $node->iconType === NodeDef::ICON_DEVICE_OS) {
+                $candidate = $node->builtinIcon ?? 'router';
+                $builtinSlug = in_array($candidate, NodeDef::BUILTIN_ICONS, true) ? $candidate : 'router';
+                $iconAssetUrl = "/weathermap/assets/icons/{$builtinSlug}.png";
             }
 
             $sceneNodes[] = [
@@ -214,14 +242,19 @@ final class SceneBuilder
                 'y' => round($node->y, 3),
                 'iconType' => $node->iconType,
                 'iconAssetId' => $node->iconAssetId,
-                'iconAssetUrl' => $node->iconAssetId !== null ? "/weathermap/api/assets/{$node->iconAssetId}" : null,
+                'iconAssetUrl' => $iconAssetUrl,
+                'builtinIcon' => $builtinSlug,
                 'deviceOsIcon' => $node->deviceOsIcon,
-                'iconWidth' => $node->iconWidth,
-                'iconHeight' => $node->iconHeight,
+                'iconWidth' => $effectiveDims['width'],
+                'iconHeight' => $effectiveDims['height'],
+                'autoWidth' => $node->autoWidth,
                 'deviceId' => $node->deviceId,
                 'labelPos' => $labelPos->toArray(),
                 'labelFontSize' => $node->labelFontSize,
                 'labelColor' => $node->labelColor,
+                'showLabelPill' => NodeLayout::shouldRenderLabelPill($node),
+                'labelBgColor' => $node->labelBgColor,
+                'labelBorderColor' => $node->labelBorderColor,
                 'bgColor' => $bgColor,
                 'outlineColor' => $node->outlineColor,
                 'zOrder' => $node->zOrder,

@@ -22,6 +22,7 @@ final class BundleController extends Controller
         'css' => 'text/css; charset=utf-8',
         'ttf' => 'font/ttf',
         'woff2' => 'font/woff2',
+        'png' => 'image/png',
         'map' => 'application/json; charset=utf-8',
     ];
 
@@ -31,7 +32,7 @@ final class BundleController extends Controller
             abort(404);
         }
 
-        $baseDir = str_starts_with($path, 'fonts/')
+        $baseDir = (str_starts_with($path, 'fonts/') || str_starts_with($path, 'icons/'))
             ? realpath(dirname(__DIR__, 3).'/resources')
             : realpath(AssetManifest::distDir());
 

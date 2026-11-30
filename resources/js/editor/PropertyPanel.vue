@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { apiGet } from '../shared/api';
-import { formatBits } from '../shared/geometry';
+import { BUILTIN_ICONS, formatBits, isIconNode } from '../shared/geometry';
 import type {
     AnnotationDef,
     AssetKind,
+    BuiltinIconName,
     DeviceLookupItem,
     LinkDef,
     MapDocument,
@@ -55,7 +56,61 @@ const emit = defineEmits<{
     (e: 'select-via', index: number | null): void;
     (e: 'apply-route', mode: 'L' | 'Z'): void;
     (e: 'add-via-midpoint'): void;
+    (e: 'clone-parallel-link'): void;
 }>();
+
+function onNodeIconTypeChange(): void {
+    if (!props.selectedNode) return;
+    if (isIconNode(props.selectedNode)) {
+        if (props.selectedNode.iconType === 'builtin' && !props.selectedNode.builtinIcon) {
+            props.selectedNode.builtinIcon = 'router';
+        }
+        if ((props.selectedNode.labelOffset || 'C').trim().toUpperCase() === 'C') {
+            props.selectedNode.labelOffset = 'S';
+        }
+        if (props.selectedNode.iconWidth === 84 && props.selectedNode.iconHeight === 38) {
+            props.selectedNode.iconWidth = 48;
+            props.selectedNode.iconHeight = 48;
+        }
+    } else {
+        if ((props.selectedNode.labelOffset || '').trim().toUpperCase() === 'S') {
+            props.selectedNode.labelOffset = 'C';
+        }
+        if (props.selectedNode.iconWidth === 48 && props.selectedNode.iconHeight === 48) {
+            props.selectedNode.iconWidth = 84;
+            props.selectedNode.iconHeight = 38;
+        }
+    }
+    emit('commit');
+}
+
+function selectBuiltinIcon(slug: BuiltinIconName): void {
+    if (!props.selectedNode) return;
+    props.selectedNode.iconType = 'builtin';
+    props.selectedNode.builtinIcon = slug;
+    emit('commit');
+}
+
+function toggleNodeLabelPill(checked: boolean): void {
+    if (!props.selectedNode) return;
+    props.selectedNode.labelBgColor = checked ? '#0f172a' : null;
+    if (checked && !props.selectedNode.labelBorderColor) {
+        props.selectedNode.labelBorderColor = '#334155';
+    }
+    emit('commit');
+}
+
+function onBundleMembersChange(event: Event): void {
+    if (!props.selectedLink) return;
+    const raw = (event.target as HTMLInputElement).value.trim();
+    if (raw === '') {
+        props.selectedLink.bundleMembers = null;
+    } else {
+        const num = Number(raw);
+        props.selectedLink.bundleMembers = Number.isFinite(num) ? Math.max(2, Math.min(32, Math.round(num))) : null;
+    }
+    emit('commit');
+}
 
 const deviceQuery = ref('');
 const deviceResults = ref<DeviceLookupItem[]>([]);
@@ -431,11 +486,11 @@ function moveVia(idx: number, delta: -1 | 1): void {
             <div class="wm-row wm-field">
                 <div>
                     <label class="wm-label" for="wm-n-icon">Icon Style</label>
-                    <select id="wm-n-icon" v-model="selectedNode.iconType" class="wm-select" @change="emit('commit')">
+                    <select id="wm-n-icon" v-model="selectedNode.iconType" class="wm-select" @change="onNodeIconTypeChange">
                         <option value="shape:box">Box</option>
                         <option value="shape:round">Round</option>
-                        <option value="device-os">Device OS</option>
-                        <option value="asset">Uploaded Icon</option>
+                        <option value="builtin">Built-in Topology Icon</option>
+                        <option value="asset">Custom Logo (Library / Upload)</option>
                     </select>
                 </div>
                 <div>
@@ -450,15 +505,52 @@ function moveVia(idx: number, delta: -1 | 1): void {
                 </div>
             </div>
 
-            <div v-if="selectedNode.iconType === 'asset'" class="wm-field">
+            <div v-if="!isIconNode(selectedNode)" class="wm-field">
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 13px">
+                    <input v-model="selectedNode.autoWidth" type="checkbox" @change="emit('commit')" />
+                    Auto-fit width to label length
+                </label>
+            </div>
+
+            <div
+                v-if="selectedNode.iconType === 'builtin' || selectedNode.iconType === 'device-os'"
+                class="wm-field"
+                style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)"
+            >
+                <span class="wm-label" style="color: var(--wm-primary); margin-bottom: 6px">Built-in Topology Icons</span>
+                <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px">
+                    <button
+                        v-for="item in BUILTIN_ICONS"
+                        :key="item.slug"
+                        type="button"
+                        class="wm-btn"
+                        :class="{ 'wm-btn-active': (selectedNode.builtinIcon || 'router') === item.slug }"
+                        style="flex-direction: column; padding: 6px 4px; height: auto; gap: 4px"
+                        @click="selectBuiltinIcon(item.slug)"
+                    >
+                        <img :src="`/weathermap/assets/icons/${item.slug}.png`" :alt="item.label" style="width: 30px; height: 30px; object-fit: contain" />
+                        <span style="font-size: 10px; line-height: 1.1; text-align: center">{{ item.label }}</span>
+                    </button>
+                </div>
+            </div>
+
+            <div v-if="selectedNode.iconType === 'asset'" class="wm-field" style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)">
+                <div v-if="selectedNode.iconAssetId" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px">
+                    <img
+                        :src="`/weathermap/api/assets/${selectedNode.iconAssetId}`"
+                        alt="Custom node logo preview"
+                        style="width: 36px; height: 36px; object-fit: contain; background: #020617; border: 1px solid var(--wm-border); border-radius: 4px; padding: 3px"
+                    />
+                    <span style="font-size: 12px; color: var(--wm-muted); flex: 1">Asset #{{ selectedNode.iconAssetId }}</span>
+                </div>
                 <button type="button" class="wm-btn" style="width: 100%" @click="emit('open-assets', 'icon')">
-                    Choose / Upload Icon Image ({{ selectedNode.iconAssetId ? `#${selectedNode.iconAssetId}` : 'None' }})
+                    Choose / Upload Custom Logo ({{ selectedNode.iconAssetId ? `#${selectedNode.iconAssetId}` : 'None' }})
                 </button>
             </div>
 
             <div class="wm-row wm-field">
                 <div>
-                    <label class="wm-label" for="wm-n-w">Width</label>
+                    <label class="wm-label" for="wm-n-w">{{ !isIconNode(selectedNode) && selectedNode.autoWidth ? 'Min Width' : 'Width' }}</label>
                     <input id="wm-n-w" v-model.number="selectedNode.iconWidth" type="number" min="16" max="512" class="wm-input wm-tabular" @change="emit('commit')" />
                 </div>
                 <div>
@@ -468,6 +560,49 @@ function moveVia(idx: number, delta: -1 | 1): void {
             </div>
 
             <div class="wm-row wm-field">
+                <div>
+                    <label class="wm-label" for="wm-n-lfsize">Label Size (px)</label>
+                    <input id="wm-n-lfsize" v-model.number="selectedNode.labelFontSize" type="number" min="6" max="48" class="wm-input wm-tabular" @change="emit('commit')" />
+                </div>
+                <div>
+                    <label class="wm-label" for="wm-n-lcol">Label Text</label>
+                    <input id="wm-n-lcol" v-model="selectedNode.labelColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
+                </div>
+            </div>
+
+            <div
+                v-if="isIconNode(selectedNode) || (selectedNode.labelOffset || 'C').trim().toUpperCase() !== 'C'"
+                class="wm-field"
+                style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)"
+            >
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 6px">
+                    <input
+                        type="checkbox"
+                        :checked="selectedNode.labelBgColor !== null && selectedNode.labelBgColor !== ''"
+                        @change="toggleNodeLabelPill(($event.target as HTMLInputElement).checked)"
+                    />
+                    Show label background box (Classic Weathermap)
+                </label>
+                <div v-if="selectedNode.labelBgColor !== null && selectedNode.labelBgColor !== ''" class="wm-row">
+                    <div>
+                        <label class="wm-label" for="wm-n-lbg">Label BG</label>
+                        <input id="wm-n-lbg" v-model="selectedNode.labelBgColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-n-lborder">Label Border</label>
+                        <input
+                            id="wm-n-lborder"
+                            :value="selectedNode.labelBorderColor || '#334155'"
+                            type="color"
+                            class="wm-input"
+                            style="padding: 2px"
+                            @change="selectedNode.labelBorderColor = ($event.target as HTMLInputElement).value; emit('commit')"
+                        />
+                    </div>
+                </div>
+            </div>
+
+            <div v-if="!isIconNode(selectedNode)" class="wm-row wm-field">
                 <div>
                     <label class="wm-label" for="wm-n-bg">Fill Color</label>
                     <input id="wm-n-bg" v-model="selectedNode.bgColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
@@ -557,6 +692,44 @@ function moveVia(idx: number, delta: -1 | 1): void {
                     <label class="wm-label" for="wm-l-outpos">Out Label Pos ({{ Math.round(selectedLink.outLabelPos * 100) }}%)</label>
                     <input id="wm-l-outpos" v-model.number="selectedLink.outLabelPos" type="range" min="0.1" max="0.9" step="0.05" @change="emit('commit')" />
                 </div>
+            </div>
+
+            <!-- LACP / Link Aggregation & Parallel Clone -->
+            <div class="wm-field" style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)">
+                <span class="wm-label" style="color: var(--wm-primary); margin-bottom: 6px">LACP / Multi-Link Tools</span>
+                <div class="wm-row" style="margin-bottom: 8px">
+                    <div>
+                        <label class="wm-label" for="wm-l-bundle">LACP / Bundle Marker</label>
+                        <select id="wm-l-bundle" v-model="selectedLink.bundleStyle" class="wm-select" @change="emit('commit')">
+                            <option value="none">None (Single Link)</option>
+                            <option value="ring">Ring Loop (Port-Channel)</option>
+                            <option value="slash">Slash Tick Marks (//)</option>
+                            <option value="double">Double-Strand Core</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-l-bundle-members">Members (&times;N)</label>
+                        <input
+                            id="wm-l-bundle-members"
+                            :value="selectedLink.bundleMembers ?? ''"
+                            type="number"
+                            min="2"
+                            max="32"
+                            placeholder="Auto"
+                            class="wm-input wm-tabular"
+                            @change="onBundleMembersChange"
+                        />
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    class="wm-btn"
+                    style="width: 100%; min-height: 30px; font-size: 12px"
+                    title="Duplicate this link as a parallel lane between the same two nodes (keeps 90° VIA routes orthogonal)"
+                    @click="emit('clone-parallel-link')"
+                >
+                    Clone Parallel Link
+                </button>
             </div>
 
             <!-- Vendor / Static Label Section -->

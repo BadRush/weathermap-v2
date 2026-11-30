@@ -59,6 +59,11 @@ final class DocumentValidator
                 if (isset($node['infoUrl']) && $node['infoUrl'] !== '' && ! self::isSafeUrl($node['infoUrl'])) {
                     $errors[] = "nodes[$idx].infoUrl must be an http(s) URL or relative path.";
                 }
+                foreach (['bgColor', 'outlineColor', 'labelColor', 'labelBgColor', 'labelBorderColor'] as $colorField) {
+                    if (isset($node[$colorField]) && $node[$colorField] !== '' && ! self::isValidColor($node[$colorField])) {
+                        $errors[] = "nodes[$idx].$colorField must be a valid hex color (#RGB or #RRGGBB).";
+                    }
+                }
             }
         }
 

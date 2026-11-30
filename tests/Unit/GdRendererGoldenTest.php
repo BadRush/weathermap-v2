@@ -259,4 +259,119 @@ final class GdRendererGoldenTest extends TestCase
             @unlink($tmpLogo);
         }
     }
+
+    public function test_renders_builtin_node_icon_with_bottom_pill_auto_width_box_and_lacp_ring_marker(): void
+    {
+        if (! GdRenderer::hasGd()) {
+            $this->markTestSkipped('GD extension not available.');
+        }
+
+        $doc = new MapDocument(
+            canvas: new CanvasConfig(width: 700, height: 420, bgColor: '#0f172a', title: 'Phase 1 Visual Parity'),
+            nodes: [
+                new NodeDef(
+                    id: 'rtr-icon',
+                    label: 'RTR-EDGE-JKT-01',
+                    x: 120.0,
+                    y: 160.0,
+                    iconType: NodeDef::ICON_BUILTIN,
+                    iconWidth: 48,
+                    iconHeight: 48,
+                    labelOffset: 'S',
+                    builtinIcon: 'router',
+                    labelBgColor: '#1e293b',
+                    labelBorderColor: '#38bdf8',
+                ),
+                new NodeDef(
+                    id: 'box-wide',
+                    label: 'CORE-BACKBONE-SURABAYA-POP-01',
+                    x: 520.0,
+                    y: 160.0,
+                    iconType: NodeDef::ICON_SHAPE_BOX,
+                    iconWidth: 64,
+                    iconHeight: 38,
+                    autoWidth: true,
+                ),
+                new NodeDef(
+                    id: 'wide-icon-box',
+                    label: 'Wide-Icon',
+                    x: 120.0,
+                    y: 70.0,
+                    iconType: NodeDef::ICON_BUILTIN,
+                    iconWidth: 120,
+                    iconHeight: 36,
+                    labelOffset: 'S',
+                    builtinIcon: 'firewall',
+                ),
+            ],
+            links: [
+                new LinkDef(
+                    id: 'l-lacp-ring',
+                    a: new LinkEndpoint('rtr-icon', 'E'),
+                    b: new LinkEndpoint('box-wide', 'W'),
+                    viaStyle: LinkDef::VIA_ANGLED,
+                    width: 6.0,
+                    capacity: new CapacityDef(CapacityDef::SOURCE_MANUAL, 20_000_000_000.0, 20_000_000_000.0),
+                    target: new TargetExpr([
+                        new TargetTerm(TargetTerm::SOURCE_STATIC, staticIn: 5_000_000_000.0, staticOut: 8_000_000_000.0),
+                        new TargetTerm(TargetTerm::SOURCE_STATIC, staticIn: 5_000_000_000.0, staticOut: 4_000_000_000.0),
+                    ]),
+                    bundleStyle: LinkDef::BUNDLE_RING,
+                ),
+            ],
+            scales: [ScaleDef::classicDefault()],
+            legend: new LegendDef(visible: false),
+        );
+
+        $scene = (new SceneBuilder(new TargetResolver([new StaticSource])))->build($doc, now: 1_760_000_000);
+
+        // 1. Built-in icon node resolves bundled asset URL and enables label pill
+        $this->assertSame('/weathermap/assets/icons/router.png', $scene->nodes[0]['iconAssetUrl']);
+        $this->assertTrue($scene->nodes[0]['showLabelPill']);
+
+        // 2. Auto-width box node expands beyond initial 64px to fit 29-char hostname
+        $this->assertGreaterThan(180, $scene->nodes[1]['iconWidth']);
+
+        // 3. LACP ring marker auto-derives ×2 member tag from 2 target terms
+        $this->assertIsArray($scene->links[0]['bundleMarker']);
+        $this->assertSame('ring', $scene->links[0]['bundleMarker']['style']);
+        $this->assertSame('×2', $scene->links[0]['bundleMarker']['memberText']);
+
+        $png = (new GdRenderer)->renderPng($scene);
+        $im = imagecreatefromstring($png);
+        $this->assertInstanceOf(GdImage::class, $im);
+
+        // 4. Built-in router icon renders non-background cyan/teal pixels inside (96..144, 136..184)
+        $routerPixels = 0;
+        for ($y = 136; $y <= 184; $y++) {
+            for ($x = 96; $x <= 144; $x++) {
+                $rgb = imagecolorsforindex($im, (int) imagecolorat($im, $x, $y));
+                if ($rgb['blue'] >= 90 && ($rgb['green'] >= 80 || $rgb['red'] >= 200)) {
+                    $routerPixels++;
+                }
+            }
+        }
+        $this->assertGreaterThan(80, $routerPixels, 'Bundled router.png icon must render visibly on PNG.');
+
+        // 5. LACP cyan (#38bdf8 = 56,189,248) ring pixels appear near the link midpoint
+        $midX = (int) round((float) $scene->links[0]['bundleMarker']['center']['x']);
+        $midY = (int) round((float) $scene->links[0]['bundleMarker']['center']['y']);
+        $ringCyanPixels = 0;
+        for ($y = $midY - 22; $y <= $midY + 22; $y++) {
+            for ($x = $midX - 18; $x <= $midX + 18; $x++) {
+                $rgb = imagecolorsforindex($im, (int) imagecolorat($im, $x, $y));
+                if ($rgb['blue'] >= 220 && $rgb['green'] >= 160 && $rgb['red'] <= 100) {
+                    $ringCyanPixels++;
+                }
+            }
+        }
+        $this->assertGreaterThan(12, $ringCyanPixels, 'LACP ring marker must render cyan loop pixels around link split point.');
+
+        // 6. Non-square node box (120x36) with 64x64 built-in icon preserves aspect ratio (contain: centered 36x36 = x 102..138),
+        // leaving outer horizontal wings (x=85, y=70) at canvas background (#0f172a = 15,23,42) instead of stretching brick-red pixels.
+        $wingRgb = imagecolorsforindex($im, (int) imagecolorat($im, 85, 70));
+        $this->assertSame(15, $wingRgb['red']);
+        $this->assertSame(23, $wingRgb['green']);
+        $this->assertSame(42, $wingRgb['blue']);
+    }
 }

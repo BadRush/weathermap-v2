@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace BadRush\Weathermap\Render;
 
+use BadRush\Weathermap\Document\NodeDef;
+use BadRush\Weathermap\Geometry\NodeLayout;
 use BadRush\Weathermap\Geometry\ScaleResolver;
 use GdImage;
 use RuntimeException;
@@ -240,6 +242,12 @@ final class GdRenderer
             imagepolygon($im, $flat, $outlineColor);
         }
 
+        // Pass 1b: draw LACP / bundle visual marker on top of arrow shafts, underneath bandwidth pills
+        $bundleMarker = $link['bundleMarker'] ?? null;
+        if (is_array($bundleMarker)) {
+            $this->drawBundleMarker($im, $bundleMarker, $outlineColor, $fontSize);
+        }
+
         // Pass 2: draw bandwidth label boxes on top of both arrows
         foreach (['outArrow', 'inArrow'] as $key) {
             $arrow = $link[$key] ?? null;
@@ -274,6 +282,80 @@ final class GdRenderer
                 $cy = (int) round((float) ($pos['y'] ?? 0));
                 $this->drawLabelBox($im, $comment, $cx, $cy, $commentFontSize, $commentBg, $outlineColor, $commentText);
             }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $marker
+     */
+    private function drawBundleMarker(GdImage $im, array $marker, int $outlineColor, int $fontSize): void
+    {
+        $style = is_string($marker['style'] ?? null) ? $marker['style'] : 'none';
+        $cyan = $this->allocateHex($im, '#38bdf8');
+        $white = $this->allocateHex($im, '#f8fafc');
+
+        if ($style === 'ring' && is_array($marker['ringPolygon'] ?? null) && count($marker['ringPolygon']) >= 3) {
+            $flat = [];
+            foreach ($marker['ringPolygon'] as $pt) {
+                if (is_array($pt)) {
+                    $flat[] = (int) round((float) ($pt['x'] ?? 0));
+                    $flat[] = (int) round((float) ($pt['y'] ?? 0));
+                }
+            }
+            if (count($flat) >= 6) {
+                imagesetthickness($im, 4);
+                imagepolygon($im, $flat, $outlineColor);
+                imagesetthickness($im, 2);
+                imagepolygon($im, $flat, $cyan);
+                imagesetthickness($im, 1);
+            }
+        } elseif ($style === 'slash' && is_array($marker['slashes'] ?? null)) {
+            foreach ($marker['slashes'] as $tick) {
+                if (! is_array($tick) || ! is_array($tick['a'] ?? null) || ! is_array($tick['b'] ?? null)) {
+                    continue;
+                }
+                $ax = (int) round((float) ($tick['a']['x'] ?? 0));
+                $ay = (int) round((float) ($tick['a']['y'] ?? 0));
+                $bx = (int) round((float) ($tick['b']['x'] ?? 0));
+                $by = (int) round((float) ($tick['b']['y'] ?? 0));
+                imagesetthickness($im, 4);
+                imageline($im, $ax, $ay, $bx, $by, $outlineColor);
+                imagesetthickness($im, 2);
+                imageline($im, $ax, $ay, $bx, $by, $white);
+            }
+            imagesetthickness($im, 1);
+        } elseif ($style === 'double' && is_array($marker['seams'] ?? null)) {
+            imagesetthickness($im, 2);
+            foreach ($marker['seams'] as $seam) {
+                if (! is_array($seam) || count($seam) < 2) {
+                    continue;
+                }
+                for ($i = 1; $i < count($seam); $i++) {
+                    $p1 = $seam[$i - 1];
+                    $p2 = $seam[$i];
+                    if (is_array($p1) && is_array($p2)) {
+                        imageline(
+                            $im,
+                            (int) round((float) ($p1['x'] ?? 0)),
+                            (int) round((float) ($p1['y'] ?? 0)),
+                            (int) round((float) ($p2['x'] ?? 0)),
+                            (int) round((float) ($p2['y'] ?? 0)),
+                            $outlineColor,
+                        );
+                    }
+                }
+            }
+            imagesetthickness($im, 1);
+        }
+
+        $memberText = is_string($marker['memberText'] ?? null) ? $marker['memberText'] : '';
+        $memberPos = is_array($marker['memberPos'] ?? null) ? $marker['memberPos'] : null;
+        if ($memberText !== '' && $memberPos !== null) {
+            $mx = (int) round((float) ($memberPos['x'] ?? 0));
+            $my = (int) round((float) ($memberPos['y'] ?? 0));
+            $tagBg = $this->allocateHex($im, '#0f172a');
+            $tagText = $this->allocateHex($im, '#bae6fd');
+            $this->drawLabelBox($im, $memberText, $mx, $my, max(7, $fontSize - 1), $tagBg, $outlineColor, $tagText);
         }
     }
 
@@ -503,7 +585,18 @@ final class GdRenderer
             if (is_string($path) && is_file($path)) {
                 $iconImg = $this->loadImageFile($path);
                 if ($iconImg instanceof GdImage) {
-                    imagecopyresampled($im, $iconImg, $x1, $y1, 0, 0, $w, $h, imagesx($iconImg), imagesy($iconImg));
+                    $this->drawResampledContain($im, $iconImg, $x1, $y1, $w, $h);
+                    $drewAsset = true;
+                }
+            }
+        } elseif ($iconType === NodeDef::ICON_BUILTIN || $iconType === NodeDef::ICON_DEVICE_OS) {
+            $rawSlug = is_string($node['builtinIcon'] ?? null) ? $node['builtinIcon'] : 'router';
+            $slug = in_array($rawSlug, NodeDef::BUILTIN_ICONS, true) ? $rawSlug : 'router';
+            $bundledPath = dirname(__DIR__, 2)."/resources/icons/{$slug}.png";
+            if (is_file($bundledPath)) {
+                $iconImg = $this->loadImageFile($bundledPath);
+                if ($iconImg instanceof GdImage) {
+                    $this->drawResampledContain($im, $iconImg, $x1, $y1, $w, $h);
                     $drewAsset = true;
                 }
             }
@@ -526,6 +619,20 @@ final class GdRenderer
             $ly = (int) round((float) ($labelPos['y'] ?? $cy));
             $textColor = $this->allocateHex($im, is_string($node['labelColor'] ?? null) ? $node['labelColor'] : '#f8fafc');
             $fontSize = (int) ($node['labelFontSize'] ?? 11);
+
+            if ((bool) ($node['showLabelPill'] ?? false) && is_string($node['labelBgColor'] ?? null)) {
+                $pillDims = NodeLayout::labelPillDimensions($label, $fontSize);
+                $px1 = (int) round($lx - ($pillDims['width'] / 2.0));
+                $py1 = (int) round($ly - ($pillDims['height'] / 2.0));
+                $px2 = $px1 + $pillDims['width'];
+                $py2 = $py1 + $pillDims['height'];
+                $pillBg = $this->allocateHex($im, $node['labelBgColor']);
+                imagefilledrectangle($im, $px1, $py1, $px2, $py2, $pillBg);
+                if (is_string($node['labelBorderColor'] ?? null)) {
+                    $pillBorder = $this->allocateHex($im, $node['labelBorderColor']);
+                    imagerectangle($im, $px1, $py1, $px2, $py2, $pillBorder);
+                }
+            }
 
             $this->drawText($im, $label, $lx, $ly, $fontSize, $textColor, bold: true, centered: true);
         }

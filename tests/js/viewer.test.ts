@@ -227,4 +227,67 @@ describe('SceneSvg Sizing & Static Label Rendering', () => {
         kioskApp.unmount();
         container.remove();
     });
+
+    it('renders built-in topology node icons with bottom label pills and LACP bundle ring markers', async () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const scene = makeSampleScene();
+        scene.nodes.push({
+            id: 'rtr-1',
+            label: 'RTR-BORDER-01',
+            x: 160,
+            y: 200,
+            iconType: 'builtin',
+            iconAssetId: null,
+            iconAssetUrl: '/weathermap/assets/icons/router.png',
+            builtinIcon: 'router',
+            deviceOsIcon: null,
+            iconWidth: 48,
+            iconHeight: 48,
+            autoWidth: true,
+            deviceId: null,
+            labelPos: { x: 160, y: 236 },
+            labelFontSize: 11,
+            labelColor: '#f8fafc',
+            showLabelPill: true,
+            labelBgColor: '#0f172a',
+            labelBorderColor: '#38bdf8',
+            bgColor: '#1e293b',
+            outlineColor: '#64748b',
+            zOrder: 600,
+            infoUrl: null,
+            value: null,
+            percent: null,
+            isDown: false,
+            isStale: false,
+        });
+        scene.links[0]!.bundleMarker = {
+            style: 'ring',
+            center: { x: 300, y: 200 },
+            ringPolygon: [
+                { x: 306, y: 200 },
+                { x: 300, y: 214 },
+                { x: 294, y: 200 },
+                { x: 300, y: 186 },
+            ],
+            slashes: [],
+            seams: [],
+            memberText: '×2',
+            memberPos: { x: 300, y: 223 },
+        };
+
+        const app = createApp({
+            render: () => h(SceneSvg, { scene }),
+        });
+        app.mount(container);
+        await nextTick();
+
+        expect(container.querySelector('image[href="/weathermap/assets/icons/router.png"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="node-label-pill"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="link-bundle-marker"]')).not.toBeNull();
+        expect(container.textContent).toContain('×2');
+
+        app.unmount();
+        container.remove();
+    });
 });

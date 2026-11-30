@@ -34,8 +34,9 @@ final class LabelPlacer
             return new Point($node->x + (float) $m[1], $node->y + (float) $m[2]);
         }
 
-        $padX = ($node->iconWidth / 2.0) + 12.0;
-        $padY = ($node->iconHeight / 2.0) + 12.0;
+        $dims = NodeLayout::effectiveDimensions($node);
+        $padX = ($dims['width'] / 2.0) + 12.0;
+        $padY = ($dims['height'] / 2.0) + 12.0;
         $dir = strtoupper($offset);
 
         $dx = match ($dir) {
@@ -50,5 +51,86 @@ final class LabelPlacer
         };
 
         return new Point($node->x + $dx, $node->y + $dy);
+    }
+
+    /**
+     * Automatically stagger default bandwidth label positions across parallel sibling links so pills do not collide.
+     *
+     * @return array{inLabelPos: float, outLabelPos: float}
+     */
+    public static function resolveParallelLabelFractions(
+        float $inLabelPos,
+        float $outLabelPos,
+        int $parallelIndex,
+        int $parallelCount,
+    ): array {
+        if ($parallelCount > 1 && abs($outLabelPos - 0.25) < 0.001 && abs($inLabelPos - 0.75) < 0.001) {
+            if ($parallelIndex % 2 === 0) {
+                return ['inLabelPos' => 0.78, 'outLabelPos' => 0.22];
+            }
+
+            return ['inLabelPos' => 0.69, 'outLabelPos' => 0.31];
+        }
+
+        return [
+            'inLabelPos' => $inLabelPos,
+            'outLabelPos' => $outLabelPos,
+        ];
+    }
+
+    /**
+     * Nudge a bandwidth label fraction inward toward splitPos when a wide node box would otherwise cover it.
+     *
+     * @param  list<Point>  $centerline
+     */
+    public static function clampFractionOutsideNodes(
+        array $centerline,
+        float $fraction,
+        NodeDef $nodeA,
+        NodeDef $nodeB,
+        float $splitPos = 0.5,
+    ): float {
+        if (count($centerline) < 2) {
+            return $fraction;
+        }
+
+        $dimsA = NodeLayout::effectiveDimensions($nodeA);
+        $dimsB = NodeLayout::effectiveDimensions($nodeB);
+        $padX = 22.0;
+        $padY = 12.0;
+
+        if ($fraction < $splitPos) {
+            $maxF = max($fraction, $splitPos - 0.07);
+            $f = $fraction;
+            while ($f < $maxF) {
+                $pt = self::onCenterline($centerline, $f);
+                $insideA = abs($pt->x - $nodeA->x) < ($dimsA['width'] / 2.0 + $padX)
+                    && abs($pt->y - $nodeA->y) < ($dimsA['height'] / 2.0 + $padY);
+                if (! $insideA) {
+                    break;
+                }
+                $f = min($maxF, $f + 0.02);
+            }
+
+            return round($f, 3);
+        }
+
+        if ($fraction > $splitPos) {
+            $minF = min($fraction, $splitPos + 0.07);
+            $f = $fraction;
+            while ($f > $minF) {
+                $pt = self::onCenterline($centerline, $f);
+                $insideB = abs($pt->x - $nodeB->x) < ($dimsB['width'] / 2.0 + $padX)
+                    && abs($pt->y - $nodeB->y) < ($dimsB['height'] / 2.0 + $padY);
+                if (! $insideB) {
+                    break;
+                }
+                $f = max($minF, $f - 0.02);
+            }
+
+            return round($f, 3);
+        }
+
+        return $fraction;
     }
 }

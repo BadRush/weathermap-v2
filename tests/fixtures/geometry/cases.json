@@ -4,7 +4,9 @@
         { "node": { "x": 100, "y": 200, "iconWidth": 80, "iconHeight": 40 }, "offset": "E", "expected": { "x": 140, "y": 200 } },
         { "node": { "x": 100, "y": 200, "iconWidth": 80, "iconHeight": 40 }, "offset": "NW", "expected": { "x": 60, "y": 180 } },
         { "node": { "x": 100, "y": 200, "iconWidth": 80, "iconHeight": 40 }, "offset": "S50", "expected": { "x": 100, "y": 210 } },
-        { "node": { "x": 100, "y": 200, "iconWidth": 80, "iconHeight": 40 }, "offset": "-15:+25", "expected": { "x": 85, "y": 225 } }
+        { "node": { "x": 100, "y": 200, "iconWidth": 80, "iconHeight": 40 }, "offset": "-15:+25", "expected": { "x": 85, "y": 225 } },
+        { "node": { "label": "RTR-CORE-JAKARTA-01", "x": 200, "y": 150, "iconWidth": 64, "iconHeight": 36, "labelFontSize": 11, "autoWidth": true }, "offset": "E", "expected": { "x": 277, "y": 150 } },
+        { "node": { "label": "RTR-CORE-JAKARTA-01", "x": 200, "y": 150, "iconWidth": 64, "iconHeight": 36, "labelFontSize": 11, "autoWidth": false }, "offset": "E", "expected": { "x": 232, "y": 150 } }
     ],
     "links": [
         {
@@ -104,7 +106,55 @@
             "parallelCount": 2,
             "expected": {
                 "centerlineCount": 33,
-                "outTip": { "x": 300, "y": 186 }
+                "outTip": { "x": 300, "y": 183 }
+            }
+        },
+        {
+            "name": "parallel_angled_straight_pair",
+            "nodeA": { "id": "a", "label": "A", "x": 100, "y": 200, "iconWidth": 84, "iconHeight": 44 },
+            "nodeB": { "id": "b", "label": "B", "x": 500, "y": 200, "iconWidth": 84, "iconHeight": 44 },
+            "link": {
+                "id": "lp_ang0",
+                "a": { "nodeId": "a", "offset": "C" },
+                "b": { "nodeId": "b", "offset": "C" },
+                "via": [],
+                "viaStyle": "angled",
+                "width": 5,
+                "arrowStyle": "classic",
+                "splitPos": 0.5,
+                "inLabelPos": 0.75,
+                "outLabelPos": 0.25
+            },
+            "parallelIndex": 0,
+            "parallelCount": 2,
+            "expected": {
+                "centerlineCount": 2,
+                "outTip": { "x": 300, "y": 183 },
+                "inTip": { "x": 300, "y": 183 }
+            }
+        },
+        {
+            "name": "parallel_angled_4lane_dogleg",
+            "nodeA": { "id": "a", "label": "A", "x": 100, "y": 200, "iconWidth": 64, "iconHeight": 36 },
+            "nodeB": { "id": "b", "label": "B", "x": 500, "y": 200, "iconWidth": 64, "iconHeight": 36 },
+            "link": {
+                "id": "lp_dog0",
+                "a": { "nodeId": "a", "offset": "C" },
+                "b": { "nodeId": "b", "offset": "C" },
+                "via": [],
+                "viaStyle": "angled",
+                "width": 5,
+                "arrowStyle": "classic",
+                "splitPos": 0.5,
+                "inLabelPos": 0.75,
+                "outLabelPos": 0.25
+            },
+            "parallelIndex": 0,
+            "parallelCount": 4,
+            "expected": {
+                "centerlineCount": 4,
+                "outTip": { "x": 300, "y": 149 },
+                "inTip": { "x": 300, "y": 149 }
             }
         },
         {

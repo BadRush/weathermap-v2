@@ -50,6 +50,7 @@ final class AssetController extends Controller
         return response()->json([
             'assets' => $rows->map(static fn (WeathermapAsset $a): array => self::serializeAsset($a))->values()->all(),
             'vendorDir' => 'storage/app/weathermap/assets/vendors',
+            'iconDir' => 'storage/app/weathermap/assets/icons',
         ]);
     }
 
@@ -80,17 +81,24 @@ final class AssetController extends Controller
         ], 201);
     }
 
-    public function syncVendors(Request $request): JsonResponse
+    public function sync(Request $request): JsonResponse
     {
         $user = $request->user();
         abort_if($user === null, 401);
         abort_unless($this->policy->create($user), 403);
 
-        $summary = $this->storage->syncVendorFolder(LibreNmsBridge::userId($user));
+        $validated = $request->validate([
+            'kind' => ['sometimes', 'string', 'in:icon,vendor'],
+        ]);
+        $kind = $validated['kind'] ?? WeathermapAsset::KIND_VENDOR;
+
+        $summary = $kind === WeathermapAsset::KIND_ICON
+            ? $this->storage->syncIconFolder(LibreNmsBridge::userId($user))
+            : $this->storage->syncVendorFolder(LibreNmsBridge::userId($user));
 
         /** @var Collection<int, WeathermapAsset> $rows */
         $rows = WeathermapAsset::query()
-            ->where('kind', WeathermapAsset::KIND_VENDOR)
+            ->where('kind', $kind)
             ->orderByDesc('id')
             ->limit(200)
             ->get();
@@ -101,6 +109,13 @@ final class AssetController extends Controller
             'errors' => $summary['errors'],
             'assets' => $rows->map(static fn (WeathermapAsset $a): array => self::serializeAsset($a))->values()->all(),
         ]);
+    }
+
+    public function syncVendors(Request $request): JsonResponse
+    {
+        $request->merge(['kind' => WeathermapAsset::KIND_VENDOR]);
+
+        return $this->sync($request);
     }
 
     public function destroy(Request $request, WeathermapAsset $asset): JsonResponse

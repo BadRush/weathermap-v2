@@ -174,4 +174,111 @@ final class StaticLabelsDocumentTest extends TestCase
         $this->assertStringContainsString('canvas.titleColor', $joined);
         $this->assertStringContainsString('canvas.timestampColor', $joined);
     }
+
+    public function test_node_auto_width_builtin_icons_and_nullable_label_pill_colors_round_trip(): void
+    {
+        $defaultNode = new NodeDef('n-def', 'Core Router', 100.0, 200.0);
+        $this->assertTrue($defaultNode->autoWidth);
+        $this->assertNull($defaultNode->builtinIcon);
+        $this->assertSame('#0f172a', $defaultNode->labelBgColor);
+        $this->assertSame('#334155', $defaultNode->labelBorderColor);
+
+        $builtinNode = NodeDef::fromArray([
+            'id' => 'n-fw',
+            'label' => 'FW-PERIMETER-01',
+            'x' => 250,
+            'y' => 180,
+            'iconType' => NodeDef::ICON_BUILTIN,
+            'builtinIcon' => 'firewall',
+            'autoWidth' => false,
+            'labelOffset' => 'S',
+            'labelBgColor' => '#111827',
+            'labelBorderColor' => '#38bdf8',
+        ]);
+        $this->assertSame(NodeDef::ICON_BUILTIN, $builtinNode->iconType);
+        $this->assertSame('firewall', $builtinNode->builtinIcon);
+        $this->assertFalse($builtinNode->autoWidth);
+        $this->assertSame('#111827', $builtinNode->labelBgColor);
+        $this->assertSame('#38bdf8', $builtinNode->labelBorderColor);
+
+        $restoredBuiltin = NodeDef::fromArray($builtinNode->toArray());
+        $this->assertSame('firewall', $restoredBuiltin->builtinIcon);
+        $this->assertFalse($restoredBuiltin->autoWidth);
+
+        // Unknown builtinIcon safely falls back to 'router'
+        $fallbackBuiltin = NodeDef::fromArray([
+            'id' => 'n-unk',
+            'label' => 'RTR',
+            'iconType' => 'builtin',
+            'builtinIcon' => 'non-existent-icon',
+        ]);
+        $this->assertSame('router', $fallbackBuiltin->builtinIcon);
+
+        // Explicit null or empty string (from ConvertEmptyStringsToNull) keeps pill disabled (null)
+        $transparentPill = NodeDef::fromArray([
+            'id' => 'n-plain',
+            'label' => 'Plain Node',
+            'labelBgColor' => null,
+            'labelBorderColor' => '',
+        ]);
+        $this->assertNull($transparentPill->labelBgColor);
+        $this->assertNull($transparentPill->labelBorderColor);
+        $this->assertSame([], DocumentValidator::validate([
+            'nodes' => [$transparentPill->toArray()],
+            'links' => [],
+        ]));
+
+        // Invalid hex strings on node colors are rejected
+        $badNodeErrors = DocumentValidator::validate([
+            'nodes' => [
+                [
+                    'id' => 'n-bad',
+                    'labelBgColor' => 'not-hex',
+                    'labelBorderColor' => '#12345',
+                ],
+            ],
+            'links' => [],
+        ]);
+        $joinedBad = implode("\n", $badNodeErrors);
+        $this->assertStringContainsString('nodes[0].labelBgColor', $joinedBad);
+        $this->assertStringContainsString('nodes[0].labelBorderColor', $joinedBad);
+    }
+
+    public function test_link_lacp_bundle_style_and_members_round_trip_and_clamp(): void
+    {
+        $defaultLink = new LinkDef('l-def', new LinkEndpoint('n1'), new LinkEndpoint('n2'));
+        $this->assertSame(LinkDef::BUNDLE_NONE, $defaultLink->bundleStyle);
+        $this->assertNull($defaultLink->bundleMembers);
+
+        $ringLink = LinkDef::fromArray([
+            'id' => 'l-ring',
+            'a' => ['nodeId' => 'n1'],
+            'b' => ['nodeId' => 'n2'],
+            'bundleStyle' => LinkDef::BUNDLE_RING,
+            'bundleMembers' => 4,
+        ]);
+        $this->assertSame(LinkDef::BUNDLE_RING, $ringLink->bundleStyle);
+        $this->assertSame(4, $ringLink->bundleMembers);
+        $this->assertSame(4, LinkDef::fromArray($ringLink->toArray())->bundleMembers);
+
+        $clampedLow = LinkDef::fromArray([
+            'id' => 'l-low',
+            'a' => ['nodeId' => 'n1'],
+            'b' => ['nodeId' => 'n2'],
+            'bundleStyle' => 'slash',
+            'bundleMembers' => 1,
+        ]);
+        $this->assertSame(LinkDef::BUNDLE_SLASH, $clampedLow->bundleStyle);
+        $this->assertSame(2, $clampedLow->bundleMembers);
+
+        $clampedHigh = LinkDef::fromArray([
+            'id' => 'l-high',
+            'a' => ['nodeId' => 'n1'],
+            'b' => ['nodeId' => 'n2'],
+            'bundleStyle' => 'double',
+            'bundleMembers' => 99,
+        ]);
+        $this->assertSame(LinkDef::BUNDLE_DOUBLE, $clampedHigh->bundleStyle);
+        $this->assertSame(32, $clampedHigh->bundleMembers);
+    }
 }

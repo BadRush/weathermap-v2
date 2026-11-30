@@ -14,8 +14,10 @@ const emit = defineEmits<{
 }>();
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
+const activeKind = ref<AssetKind>('background');
 const assets = ref<AssetItem[]>([]);
 const vendorDir = ref('storage/app/weathermap/assets/vendors');
+const iconDir = ref('storage/app/weathermap/assets/icons');
 const searchQuery = ref('');
 const loading = ref(false);
 const uploading = ref(false);
@@ -27,8 +29,10 @@ const errorMsg = ref<string | null>(null);
 const modalTitle = computed(() => {
     if (props.kind === 'background') return 'Background Images';
     if (props.kind === 'vendor') return 'Vendor Logos & Icons (Reusable Folder)';
-    return 'Node Icons';
+    return 'Custom Node Logos & Icons';
 });
+
+const activeDropDir = computed(() => (activeKind.value === 'vendor' ? vendorDir.value : iconDir.value));
 
 const filteredAssets = computed(() => {
     const q = searchQuery.value.trim().toLowerCase();
@@ -40,13 +44,12 @@ async function loadAssets(): Promise<void> {
     loading.value = true;
     errorMsg.value = null;
     try {
-        const res = await apiGet<{ assets: AssetItem[]; vendorDir?: string }>(
-            `/weathermap/api/assets?kind=${encodeURIComponent(props.kind)}`,
+        const res = await apiGet<{ assets: AssetItem[]; vendorDir?: string; iconDir?: string }>(
+            `/weathermap/api/assets?kind=${encodeURIComponent(activeKind.value)}`,
         );
         assets.value = res.assets;
-        if (res.vendorDir) {
-            vendorDir.value = res.vendorDir;
-        }
+        if (res.vendorDir) vendorDir.value = res.vendorDir;
+        if (res.iconDir) iconDir.value = res.iconDir;
     } catch (e) {
         errorMsg.value = e instanceof Error ? e.message : 'Failed to load assets.';
     } finally {
@@ -54,10 +57,19 @@ async function loadAssets(): Promise<void> {
     }
 }
 
+function switchTab(nextKind: AssetKind): void {
+    if (activeKind.value === nextKind) return;
+    activeKind.value = nextKind;
+    statusMsg.value = null;
+    errorMsg.value = null;
+    void loadAssets();
+}
+
 watch(
     () => props.open,
     (isOpen) => {
         if (isOpen) {
+            activeKind.value = props.kind;
             searchQuery.value = '';
             statusMsg.value = null;
             errorMsg.value = null;
@@ -84,7 +96,7 @@ async function onFileChange(event: Event): Promise<void> {
     for (const file of files) {
         try {
             const fd = new FormData();
-            fd.append('kind', props.kind);
+            fd.append('kind', activeKind.value);
             fd.append('file', file);
             const res = await apiUpload<{ asset: AssetItem }>('/weathermap/api/assets', fd);
             assets.value = [res.asset, ...assets.value.filter((a) => a.id !== res.asset.id)];
@@ -109,8 +121,8 @@ async function onFileChange(event: Event): Promise<void> {
     input.value = '';
 }
 
-async function onSyncVendorFolder(): Promise<void> {
-    if (syncing.value) return;
+async function onSyncFolder(): Promise<void> {
+    if (syncing.value || (activeKind.value !== 'vendor' && activeKind.value !== 'icon')) return;
     syncing.value = true;
     errorMsg.value = null;
     statusMsg.value = null;
@@ -120,14 +132,14 @@ async function onSyncVendorFolder(): Promise<void> {
             skipped: number;
             errors: string[];
             assets: AssetItem[];
-        }>('POST', '/weathermap/api/assets/sync-vendors');
+        }>('POST', '/weathermap/api/assets/sync', { kind: activeKind.value });
         assets.value = res.assets;
         statusMsg.value = `Folder synced: ${res.imported} imported, ${res.skipped} skipped.`;
         if (res.errors.length > 0) {
             errorMsg.value = res.errors.join(' | ');
         }
     } catch (e) {
-        errorMsg.value = e instanceof Error ? e.message : 'Failed to sync vendor folder.';
+        errorMsg.value = e instanceof Error ? e.message : 'Failed to sync icon folder.';
     } finally {
         syncing.value = false;
     }
@@ -164,21 +176,43 @@ async function onDeleteAsset(asset: AssetItem): Promise<void> {
         </div>
 
         <div class="wm-dialog-body">
-            <!-- Centralized Vendor Folder Hint + Sync Button -->
+            <!-- Cross-library source tabs when choosing Node Icons -->
+            <div v-if="kind === 'icon'" style="display: flex; gap: 6px; margin-bottom: 10px">
+                <button
+                    type="button"
+                    class="wm-btn"
+                    :class="{ 'wm-btn-active': activeKind === 'icon' }"
+                    style="min-height: 30px; font-size: 12px"
+                    @click="switchTab('icon')"
+                >
+                    Node Icons Folder
+                </button>
+                <button
+                    type="button"
+                    class="wm-btn"
+                    :class="{ 'wm-btn-active': activeKind === 'vendor' }"
+                    style="min-height: 30px; font-size: 12px"
+                    @click="switchTab('vendor')"
+                >
+                    Vendor Logos Folder
+                </button>
+            </div>
+
+            <!-- Centralized Folder Hint + Sync Button -->
             <div
-                v-if="kind === 'vendor'"
+                v-if="activeKind === 'vendor' || activeKind === 'icon'"
                 style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--wm-border); border-radius: 8px; background: rgba(15,23,42,0.75); margin-bottom: 12px"
             >
                 <div style="font-size: 12px; color: var(--wm-muted); flex: 1 1 240px">
-                    Shared across all links &amp; maps. Upload multiple files below or drop PNG/JPEG/WebP into
-                    <code style="color: var(--wm-primary)">{{ vendorDir }}/</code> and click Sync.
+                    Reusable across all maps. Upload multiple files below or drop PNG/JPEG/WebP into
+                    <code style="color: var(--wm-primary)">{{ activeDropDir }}/</code> and click Sync.
                 </div>
                 <button
                     type="button"
                     class="wm-btn"
                     :disabled="syncing"
                     style="min-height: 32px; font-size: 12px"
-                    @click="onSyncVendorFolder"
+                    @click="onSyncFolder"
                 >
                     {{ syncing ? 'Syncing...' : 'Sync Folder' }}
                 </button>
@@ -222,8 +256,8 @@ async function onDeleteAsset(asset: AssetItem): Promise<void> {
             <div v-if="loading" class="wm-skeleton" style="height: 120px" />
 
             <div v-else-if="filteredAssets.length === 0" style="color: var(--wm-muted); font-size: 13px; padding: 16px 0">
-                <template v-if="assets.length === 0">No uploaded {{ kind }} images yet.</template>
-                <template v-else>No {{ kind }} images matching "{{ searchQuery }}".</template>
+                <template v-if="assets.length === 0">No uploaded {{ activeKind }} images yet.</template>
+                <template v-else>No {{ activeKind }} images matching "{{ searchQuery }}".</template>
             </div>
 
             <div v-else style="display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 10px">

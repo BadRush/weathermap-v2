@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, type CSSProperties } from 'vue';
 import type { Scene, SceneAnnotation, SceneLink, SceneNode } from '../shared/types';
-import { polygonToSvgPoints } from '../shared/geometry';
+import { nodeLabelPillDimensions, polygonToSvgPoints } from '../shared/geometry';
 import { layoutAnnotation, layoutStaticBadge } from '../shared/layout';
 
 const props = defineProps<{
@@ -186,6 +186,85 @@ function onAnnotationClick(ann: SceneAnnotation): void {
                     stroke-linejoin="round"
                 />
 
+                <!-- LACP / Link Aggregation Bundle Marker -->
+                <g v-if="link.bundleMarker" data-testid="link-bundle-marker" pointer-events="none">
+                    <template v-if="link.bundleMarker.style === 'ring' && link.bundleMarker.ringPolygon.length >= 3">
+                        <polygon
+                            :points="polygonToSvgPoints(link.bundleMarker.ringPolygon)"
+                            fill="none"
+                            :stroke="link.outlineColor"
+                            stroke-width="4"
+                            stroke-linejoin="round"
+                        />
+                        <polygon
+                            :points="polygonToSvgPoints(link.bundleMarker.ringPolygon)"
+                            fill="none"
+                            stroke="#38bdf8"
+                            stroke-width="2"
+                            stroke-linejoin="round"
+                        />
+                    </template>
+                    <template v-else-if="link.bundleMarker.style === 'slash'">
+                        <g v-for="(tick, tIdx) in link.bundleMarker.slashes" :key="`slash-${tIdx}`">
+                            <line
+                                :x1="tick.a.x"
+                                :y1="tick.a.y"
+                                :x2="tick.b.x"
+                                :y2="tick.b.y"
+                                :stroke="link.outlineColor"
+                                stroke-width="4"
+                                stroke-linecap="round"
+                            />
+                            <line
+                                :x1="tick.a.x"
+                                :y1="tick.a.y"
+                                :x2="tick.b.x"
+                                :y2="tick.b.y"
+                                stroke="#f8fafc"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                            />
+                        </g>
+                    </template>
+                    <template v-else-if="link.bundleMarker.style === 'double'">
+                        <polyline
+                            v-for="(seam, sIdx) in link.bundleMarker.seams"
+                            :key="`seam-${sIdx}`"
+                            :points="polygonToSvgPoints(seam)"
+                            fill="none"
+                            :stroke="link.outlineColor"
+                            stroke-width="1.6"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        />
+                    </template>
+
+                    <g v-if="link.bundleMarker.memberText && link.bundleMarker.memberPos">
+                        <rect
+                            :x="link.bundleMarker.memberPos.x - approxLabelWidth(link.bundleMarker.memberText, Math.max(7, link.bwFontSize - 1)) / 2"
+                            :y="link.bundleMarker.memberPos.y - (Math.max(7, link.bwFontSize - 1) + 5) / 2"
+                            :width="approxLabelWidth(link.bundleMarker.memberText, Math.max(7, link.bwFontSize - 1))"
+                            :height="Math.max(7, link.bwFontSize - 1) + 5"
+                            rx="3"
+                            fill="#0f172a"
+                            :stroke="link.outlineColor"
+                            stroke-width="0.9"
+                        />
+                        <text
+                            :x="link.bundleMarker.memberPos.x"
+                            :y="link.bundleMarker.memberPos.y"
+                            text-anchor="middle"
+                            dominant-baseline="central"
+                            :font-size="Math.max(7, link.bwFontSize - 1)"
+                            font-weight="700"
+                            fill="#bae6fd"
+                            font-family="WeathermapSans, sans-serif"
+                        >
+                            {{ link.bundleMarker.memberText }}
+                        </text>
+                    </g>
+                </g>
+
                 <!-- Outbound bandwidth label pill -->
                 <g v-if="link.outArrow.label">
                     <rect
@@ -341,7 +420,7 @@ function onAnnotationClick(ann: SceneAnnotation): void {
             @click="openUrl(node.infoUrl)"
         >
             <image
-                v-if="node.iconType === 'asset' && node.iconAssetUrl"
+                v-if="(node.iconType === 'asset' || node.iconType === 'builtin' || node.iconType === 'device-os') && node.iconAssetUrl"
                 :href="node.iconAssetUrl"
                 :x="node.x - node.iconWidth / 2"
                 :y="node.y - node.iconHeight / 2"
@@ -371,6 +450,18 @@ function onAnnotationClick(ann: SceneAnnotation): void {
                 stroke-width="1.5"
             />
 
+            <rect
+                v-if="node.label && node.showLabelPill && node.labelBgColor"
+                data-testid="node-label-pill"
+                :x="node.labelPos.x - nodeLabelPillDimensions(node.label, node.labelFontSize).width / 2"
+                :y="node.labelPos.y - nodeLabelPillDimensions(node.label, node.labelFontSize).height / 2"
+                :width="nodeLabelPillDimensions(node.label, node.labelFontSize).width"
+                :height="nodeLabelPillDimensions(node.label, node.labelFontSize).height"
+                rx="4"
+                :fill="node.labelBgColor"
+                :stroke="node.labelBorderColor ?? 'none'"
+                :stroke-width="node.labelBorderColor ? 1 : 0"
+            />
             <text
                 v-if="node.label"
                 :x="node.labelPos.x"

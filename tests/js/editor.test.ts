@@ -691,4 +691,88 @@ describe('EditorApp link defaults, Ctrl+A group move, and interactive title/time
 
         unmount();
     });
+
+    it('supports Node auto-width, switching to Built-in Topology Icon with bottom pill, LACP ring preview, and 90-degree Clone Parallel Link', async () => {
+        const doc = makeRichDocument();
+        doc.nodes[0]!.label = 'RTR-BACKBONE-JAKARTA-CORE-01';
+        doc.nodes[0]!.autoWidth = true;
+        // Make l1 a crisp 90-degree L-Bend from n1(100,100) -> via(400,100) -> n2(400,260)
+        doc.nodes[1]!.x = 400;
+        doc.nodes[1]!.y = 260;
+        doc.links[0]!.via = [{ x: 400, y: 100 }];
+
+        const { container, savedPayloads, unmount } = await mountEditor(doc);
+
+        // 1. Node n1 box auto-expands beyond default 84px width to fit 28-char label
+        const n1Rect = container.querySelector<SVGRectElement>('g[data-node-id="n1"] rect');
+        expect(n1Rect).not.toBeNull();
+        expect(Number(n1Rect!.getAttribute('width'))).toBeGreaterThan(180);
+
+        // 2. Select n1 and switch Icon Style to 'builtin' -> auto-sets labelOffset='S', 48x48, router.png + bottom pill
+        const n1Group = container.querySelector<SVGGElement>('g[data-node-id="n1"]')!;
+        n1Group.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }));
+        n1Group.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: 100, clientY: 100 }));
+        await nextTick();
+
+        const iconSelect = container.querySelector<HTMLSelectElement>('#wm-n-icon')!;
+        iconSelect.value = 'builtin';
+        iconSelect.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        expect(container.querySelector<HTMLInputElement>('#wm-n-loff')?.value).toBe('S');
+        expect(container.querySelector('g[data-node-id="n1"] image[href="/weathermap/assets/icons/router.png"]')).not.toBeNull();
+        expect(container.querySelector('g[data-node-id="n1"] [data-testid="editor-node-pill"]')).not.toBeNull();
+
+        // 3. Select link l1, enable LACP Ring marker, and click Clone Parallel Link
+        const linkPoly = container.querySelector<SVGPolygonElement>('g[data-link-id="l1"] polygon')!;
+        linkPoly.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await nextTick();
+
+        const bundleSelect = container.querySelector<HTMLSelectElement>('#wm-l-bundle');
+        expect(bundleSelect).not.toBeNull();
+        bundleSelect!.value = 'ring';
+        bundleSelect!.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        expect(container.querySelector('[data-testid="editor-bundle-marker"]')).not.toBeNull();
+
+        const cloneBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+            b.textContent?.includes('Clone Parallel Link'),
+        );
+        expect(cloneBtn).toBeDefined();
+        cloneBtn!.click();
+        await nextTick();
+
+        // Click Clone Parallel Link a SECOND time consecutively -> must fan out to a 3rd distinct lane, never overlapping l1!
+        const cloneBtn2 = Array.from(container.querySelectorAll('button')).find((b) =>
+            b.textContent?.includes('Clone Parallel Link'),
+        )!;
+        cloneBtn2.click();
+        await nextTick();
+
+        const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save')!;
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+
+        const savedDoc = savedPayloads[0]!.document;
+        expect(savedDoc.nodes[0]!.iconType).toBe('builtin');
+        expect(savedDoc.nodes[0]!.builtinIcon).toBe('router');
+        expect(savedDoc.nodes[0]!.labelOffset).toBe('S');
+        expect(savedDoc.links[0]!.bundleStyle).toBe('ring');
+        expect(savedDoc.links.length).toBe(4); // l1 + l2 + 2 consecutive parallel clones of l1
+        expect(savedDoc.links[2]!.id).toBe('l1_p2');
+        expect(savedDoc.links[3]!.id).toBe('l1_p3');
+        // L-Bend corners of l1 (400,100), l1_p2 (376,124), and l1_p3 (424,76) must occupy 3 distinct X & Y lanes spaced by 24px!
+        const bendCorners = [savedDoc.links[0]!, savedDoc.links[2]!, savedDoc.links[3]!].map(
+            (l) => l.via[l.via.length - 1]!,
+        );
+        expect(new Set(bendCorners.map((p) => p.x)).size).toBe(3);
+        expect(new Set(bendCorners.map((p) => p.y)).size).toBe(3);
+        expect(Math.abs(bendCorners[1]!.x - 400)).toBe(24);
+        expect(Math.abs(bendCorners[2]!.x - 400)).toBe(24);
+        expect(Math.abs(bendCorners[1]!.y - 100)).toBe(24);
+        expect(Math.abs(bendCorners[2]!.y - 100)).toBe(24);
+
+        unmount();
+    });
 });

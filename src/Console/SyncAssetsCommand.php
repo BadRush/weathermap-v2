@@ -11,17 +11,20 @@ final class SyncAssetsCommand extends Command
 {
     protected $signature = 'weathermap:sync-assets';
 
-    protected $description = 'Scan storage/app/weathermap/assets/vendors/ and index reusable vendor logo images';
+    protected $description = 'Scan storage/app/weathermap/assets/{vendors,icons}/ and index reusable raster icon images';
 
     public function handle(AssetStorageService $storage): int
     {
-        $summary = $storage->syncVendorFolder();
+        foreach ([
+            'vendor' => $storage->syncVendorFolder(),
+            'icon' => $storage->syncIconFolder(),
+        ] as $label => $summary) {
+            $this->info("Scanned {$label} icon folder: {$summary['dir']}");
+            $this->line("Imported: {$summary['imported']} | Skipped: {$summary['skipped']}");
 
-        $this->info("Scanned vendor icon folder: {$summary['dir']}");
-        $this->line("Imported: {$summary['imported']} | Skipped: {$summary['skipped']}");
-
-        foreach ($summary['errors'] as $err) {
-            $this->warn($err);
+            foreach ($summary['errors'] as $err) {
+                $this->warn($err);
+            }
         }
 
         return self::SUCCESS;

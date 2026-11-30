@@ -26,26 +26,68 @@ final class LinkPathBuilder
         $start = EndpointOffset::resolve($nodeA, $link->a->offset);
         $end = EndpointOffset::resolve($nodeB, $link->b->offset);
 
-        $controlPoints = [$start];
+        $controlPoints = [];
 
         if ($link->via !== []) {
+            $controlPoints[] = $start;
             foreach ($link->via as $v) {
                 $controlPoints[] = new Point($v->x, $v->y);
             }
-        } elseif ($parallelCount > 1 && strtoupper($link->a->offset) === 'C' && strtoupper($link->b->offset) === 'C') {
-            // Auto-separate parallel links between the same two nodes using a perpendicular midpoint offset
-            $mid = $start->lerp($end, 0.5);
-            // Canonicalize axis direction so links A->B and B->A separate symmetrically
+            $controlPoints[] = $end;
+        } elseif ($parallelCount > 1 && strtoupper(trim($link->a->offset)) === 'C' && strtoupper(trim($link->b->offset)) === 'C') {
             $canonicalDir = ($nodeA->id <= $nodeB->id)
                 ? $start->vectorTo($end)
                 : $end->vectorTo($start);
             $normal = $canonicalDir->normal();
-            $slot = $parallelIndex - (($parallelCount - 1) / 2.0);
-            $spacing = max(28.0, $link->width * 4.0);
-            $controlPoints[] = $mid->add($normal->scale($slot * $spacing));
-        }
+            $forward = $start->vectorTo($end)->normalise();
+            $totalDist = $start->distanceTo($end);
 
-        $controlPoints[] = $end;
+            $slot = $parallelIndex - (($parallelCount - 1) / 2.0);
+            $spacing = max(34.0, $link->width * 4.5);
+            $laneOffset = $slot * $spacing;
+
+            $dimsA = NodeLayout::effectiveDimensions($nodeA);
+            $dimsB = NodeLayout::effectiveDimensions($nodeB);
+            $hwA = max(0.0, ($dimsA['width'] / 2.0) - 4.0);
+            $hhA = max(0.0, ($dimsA['height'] / 2.0) - 4.0);
+            $hwB = max(0.0, ($dimsB['width'] / 2.0) - 4.0);
+            $hhB = max(0.0, ($dimsB['height'] / 2.0) - 4.0);
+
+            $maxAttachA = abs($normal->dx) * $hwA + abs($normal->dy) * $hhA;
+            $maxAttachB = abs($normal->dx) * $hwB + abs($normal->dy) * $hhB;
+
+            if ($link->viaStyle === LinkDef::VIA_ANGLED) {
+                if (abs($laneOffset) <= min($maxAttachA, $maxAttachB) || $totalDist < 60.0) {
+                    $attachA = max(-$maxAttachA, min($maxAttachA, $laneOffset));
+                    $attachB = max(-$maxAttachB, min($maxAttachB, $laneOffset));
+                    $controlPoints = [
+                        $start->add($normal->scale($attachA)),
+                        $end->add($normal->scale($attachB)),
+                    ];
+                } else {
+                    $attachA = max(-$maxAttachA, min($maxAttachA, $laneOffset));
+                    $attachB = max(-$maxAttachB, min($maxAttachB, $laneOffset));
+                    $kneeStep = min(22.0, $totalDist * 0.25);
+                    $controlPoints = [
+                        $start->add($normal->scale($attachA)),
+                        $start->add($forward->scale($kneeStep))->add($normal->scale($laneOffset)),
+                        $end->add($forward->scale(-$kneeStep))->add($normal->scale($laneOffset)),
+                        $end->add($normal->scale($attachB)),
+                    ];
+                }
+            } else {
+                $attachA = max(-$maxAttachA, min($maxAttachA, $laneOffset * 0.35));
+                $attachB = max(-$maxAttachB, min($maxAttachB, $laneOffset * 0.35));
+                $mid = $start->lerp($end, 0.5)->add($normal->scale($laneOffset));
+                $controlPoints = [
+                    $start->add($normal->scale($attachA)),
+                    $mid,
+                    $end->add($normal->scale($attachB)),
+                ];
+            }
+        } else {
+            $controlPoints = [$start, $end];
+        }
 
         $centerline = ($link->viaStyle === LinkDef::VIA_CURVED && count($controlPoints) > 2)
             ? CatmullRom::sample($controlPoints, 16)

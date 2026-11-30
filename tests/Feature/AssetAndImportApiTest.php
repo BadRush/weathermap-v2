@@ -211,4 +211,67 @@ final class AssetAndImportApiTest extends TestCase
             ->assertJsonPath('imported', 0)
             ->assertJsonPath('skipped', 1);
     }
+
+    public function test_bundled_topology_icons_and_node_icon_folder_sync_and_cross_kind_delete_guard(): void
+    {
+        $admin = $this->makeUser('Admin', roles: ['admin']);
+
+        // 1. All 8 built-in topology PNG icons exist on disk and are served via BundleController with ETag
+        foreach (NodeDef::BUILTIN_ICONS as $slug) {
+            $res = $this->get("/weathermap/assets/icons/{$slug}.png")
+                ->assertOk()
+                ->assertHeader('Content-Type', 'image/png');
+            $this->assertSame("\x89PNG\r\n\x1a\n", substr($res->getContent(), 0, 8));
+        }
+
+        // 2. Syncing storage/app/weathermap/assets/icons/ imports raster PNG and rejects SVG
+        /** @var AssetStorageService $storage */
+        $storage = $this->app->make(AssetStorageService::class);
+        $iconDir = $storage->iconDropDir();
+        File::ensureDirectoryExists($iconDir, 0750);
+
+        $im = imagecreatetruecolor(48, 48);
+        $this->assertInstanceOf(GdImage::class, $im);
+        $blue = (int) imagecolorallocate($im, 14, 165, 233);
+        imagefilledrectangle($im, 0, 0, 47, 47, $blue);
+        imagepng($im, $iconDir.'/mikrotik-ccr.png');
+        file_put_contents($iconDir.'/xss-icon.svg', '<svg><script>alert(1)</script></svg>');
+
+        $syncRes = $this->actingAs($admin)->postJson('/weathermap/api/assets/sync', ['kind' => 'icon'])
+            ->assertOk()
+            ->assertJsonPath('imported', 1);
+        $this->assertNotEmpty($syncRes->json('errors'));
+        $this->assertDatabaseHas('weathermap_assets', [
+            'kind' => WeathermapAsset::KIND_ICON,
+            'original_name' => 'mikrotik-ccr.png',
+        ]);
+
+        // Second sync is idempotent
+        $this->actingAs($admin)->postJson('/weathermap/api/assets/sync', ['kind' => 'icon'])
+            ->assertOk()
+            ->assertJsonPath('imported', 0)
+            ->assertJsonPath('skipped', 1);
+
+        // 3. Reusing a 'vendor' asset as a Node's iconAssetId still protects it from deletion (409 Conflict)
+        $vendorPng = UploadedFile::fake()->image('juniper-logo.png', 48, 48);
+        $vendorAssetId = (int) $this->actingAs($admin)->postJson('/weathermap/api/assets', [
+            'kind' => 'vendor',
+            'file' => $vendorPng,
+        ])->assertCreated()->json('asset.id');
+
+        $nodeDoc = new MapDocument(
+            nodes: [
+                new NodeDef('mx1', 'MX204-Core', 200.0, 200.0, iconType: NodeDef::ICON_ASSET, iconAssetId: $vendorAssetId, labelOffset: 'S'),
+            ],
+        );
+        WeathermapMap::query()->create([
+            'name' => 'Juniper Core Map',
+            'slug' => 'juniper-core-map',
+            'document' => $nodeDoc->toArray(),
+        ]);
+
+        $this->actingAs($admin)->deleteJson("/weathermap/api/assets/{$vendorAssetId}")
+            ->assertStatus(409)
+            ->assertJsonFragment(['Juniper Core Map']);
+    }
 }
