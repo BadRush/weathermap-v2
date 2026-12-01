@@ -4,6 +4,31 @@ All notable changes to **`badrush/weathermap-v2`** (**weathermapV2**) will be do
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-01
+
+### Added
+- **Editor Productivity Tools (Align, Distribute, Clipboard & Multi-Link Bulk Edit)**:
+  - Pure geometry helpers (`alignSelection`, `distributeSelection`, `copySelection`, `pasteSelection`, `applyBulkLinkPatch`) supporting mixed center-anchored nodes and top-left annotations with canvas clamping and grid snap.
+  - Multi-Select Inspector upgrades: 6 **Align** buttons (`Left`, `Center H`, `Right`, `Top`, `Middle V`, `Bottom`), 2 **Distribute** buttons (`Distribute H`, `Distribute V`), **Duplicate Selected (`Ctrl+D`)**, and a **Bulk Edit Connected Links** card for internal links between selected nodes.
+  - `Shift+Click` multi-link selection (`selectedLinkIds[]`) with a dedicated **Bulk Edit Links** inspector (partial patch semantics preserving unset per-link properties), atomic multi-link `Delete`, and `Undo`/`Redo` selection pruning.
+  - `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, and `Ctrl/Cmd+D` clipboard cloning selected nodes, annotations, and internal links (remapping endpoints, shifting `VIA` waypoints, and generating clean `_copy` / `_copy2` IDs) while respecting focused inputs and open dialogs.
+- **Map Lifecycle (Duplicate, JSON Export & Cross-Server Safe JSON Import)**:
+  - `POST /weathermap/api/maps/{map}/duplicate` enforcing `view` + `create` policies while atomically preserving `accessRules` ACLs and `weathermap_map_references`.
+  - `GET /weathermap/api/maps/{map}/export` downloading portable `.weathermap.json` backups with `LibreNmsBridge::timezone()` timestamps and `X-Content-Type-Options: nosniff`.
+  - `POST /weathermap/api/maps/import-json` validating envelopes and bare documents through `DocumentValidator` and batch-sanitizing missing or non-positive cross-server asset IDs (with `builtin: router` fallback and explicit `warnings[]`).
+  - Wired into Maps Index (`page.blade.php`), Editor toolbar (`Import`, `Export JSON`, `Duplicate`), and dual-tab `ImportModal.vue` (**Classic `.conf`** | **Backup `.json`**).
+- **Submap Drill-Down Picker & LibreNMS Integration**:
+  - **Link to Submap (Drill-Down)** selector on Editor Node and Static Label inspectors synced with `/weathermap/maps/{id}` (including synthetic fallback options for unavailable/current map IDs) and `"Click to open submap →"` Viewer tooltips.
+  - Native LibreNMS **`DeviceOverviewHook`** (`BadRush\Weathermap\Hooks\DeviceOverview`) surfacing a **Weathermaps** panel on Device Overview pages for devices referenced via nodes or ports, strictly filtered by `WeathermapMapPolicy::view()` with null-safe DI and zero output when empty.
+  - 1-click **Embed** modal in Viewer toolbar displaying exact LibreNMS Dashboard **External Images** widget fields (`Widget Title`, `Image URL`, `Target URL`) with plain-HTTP & top-layer `<dialog>`-safe clipboard copy.
+- **24/7 Kiosk Anti-Blank Resilience & Selective Playlists**:
+  - Per-map scene cache, `AbortController` + monotonic `loadSeq` race guards, capped exponential backoff (`5s → 10s → 20s → 30s`), automatic multi-map skip past 403/404 or failing maps, `online` / `visibilitychange` recovery, HTTP 200 non-JSON / proxy HTML defense, and synchronized HUD map titles.
+  - Selective **Kiosk Playlist** builder dialog on `/weathermap` (available to all read-only viewers) and inline **Playlist** drawer inside Kiosk HUD (map toggle, `↑`/`↓` reorder, `5–600s` rotation interval, and `history.replaceState` bookmarkable URL sync), plus strict `?maps=...` playlist isolation and deduplicated ordering in `MapController::kiosk()`.
+
+### Security
+- Hardened `SceneSvg.vue` `openUrl()` via `isSafeNavigateUrl()` to reject protocol-relative `//` URLs alongside `javascript:` URLs.
+- Hardened `DocumentValidator::validate()` to reject non-object `canvas` payloads and `apiImportJson` to reject empty/list document wrappers.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added
