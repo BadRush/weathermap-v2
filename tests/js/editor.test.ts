@@ -1,6 +1,7 @@
 import { createApp, h, nextTick, reactive } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import EditorApp from '../../resources/js/editor/EditorApp.vue';
+import ImportModal from '../../resources/js/editor/ImportModal.vue';
 import PropertyPanel from '../../resources/js/editor/PropertyPanel.vue';
 import type { MapDocument } from '../../resources/js/shared/types';
 
@@ -971,5 +972,341 @@ describe('EditorApp link defaults, Ctrl+A group move, and interactive title/time
 
         app.unmount();
         container.remove();
+    });
+
+    it('aligns, distributes, and bulk-edits connected links in 1 undoable step after Ctrl+A', async () => {
+        const doc = makeRichDocument();
+        doc.settings.snapToGrid = false;
+        doc.nodes[0]!.x = 100;
+        doc.nodes[0]!.y = 100;
+        doc.nodes[1]!.x = 220;
+        doc.nodes[1]!.y = 180;
+        doc.nodes[2]!.x = 500;
+        doc.nodes[2]!.y = 260;
+        doc.annotations = [];
+
+        const { container, savedPayloads, unmount } = await mountEditor(doc);
+
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+        await nextTick();
+        expect(container.querySelector('.wm-panel-title')?.textContent?.trim()).toBe('3 Nodes Selected');
+
+        // Align Top -> all 3 nodes align to y = 100
+        const alignTopBtn = container.querySelector<HTMLButtonElement>('button[data-align="top"]');
+        expect(alignTopBtn).not.toBeNull();
+        alignTopBtn!.click();
+        await nextTick();
+
+        // Distribute Horizontal -> x becomes [100, 300, 500]
+        const distHBtn = container.querySelector<HTMLButtonElement>('button[data-distribute="horizontal"]');
+        expect(distHBtn).not.toBeNull();
+        distHBtn!.click();
+        await nextTick();
+
+        // Bulk Edit Connected Links card updates BOTH l1 & l2 with width=8 and bundleStyle='ring' in 1 undoable action
+        const bulkCard = container.querySelector('[data-testid="connected-links-bulk-card"]');
+        expect(bulkCard).not.toBeNull();
+        const widthInput = bulkCard!.querySelector<HTMLInputElement>('#wm-bl-width')!;
+        const bundleSelect = bulkCard!.querySelector<HTMLSelectElement>('#wm-bl-bundle')!;
+        widthInput.value = '8';
+        widthInput.dispatchEvent(new Event('input'));
+        bundleSelect.value = 'ring';
+        bundleSelect.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        const applyBtn = bulkCard!.querySelector<HTMLButtonElement>('[data-testid="bulk-links-apply"]')!;
+        applyBtn.click();
+        await nextTick();
+
+        const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save')!;
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+
+        const savedDoc = savedPayloads[0]!.document;
+        expect(savedDoc.nodes.map((n) => n.y)).toEqual([100, 100, 100]);
+        expect(savedDoc.nodes.map((n) => n.x)).toEqual([100, 300, 500]);
+        expect(savedDoc.links[0]).toMatchObject({ width: 8, bundleStyle: 'ring' });
+        expect(savedDoc.links[1]).toMatchObject({ width: 8, bundleStyle: 'ring' });
+
+        // Single Ctrl+Z reverts BOTH links' bulk edit atomically
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+        await nextTick();
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(savedPayloads[1]!.document.links[0]).toMatchObject({ width: 5, bundleStyle: 'none' });
+        expect(savedPayloads[1]!.document.links[1]).toMatchObject({ width: 5, bundleStyle: 'none' });
+
+        unmount();
+    });
+
+    it('supports Shift+Click multi-link bulk editing, atomic multi-link Delete, and Undo restore', async () => {
+        const doc = makeRichDocument();
+        doc.links[0]!.width = 5;
+        doc.links[1]!.width = 9;
+        const { container, savedPayloads, unmount } = await mountEditor(doc);
+
+        const l1Poly = container.querySelector<SVGPolygonElement>('g[data-link-id="l1"] polygon')!;
+        const l2Poly = container.querySelector<SVGPolygonElement>('g[data-link-id="l2"] polygon')!;
+        // Simulate real browser mousedown -> mouseup -> click sequence so bubbling mousedown cannot wipe selection
+        l1Poly.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        l1Poly.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+        l1Poly.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await nextTick();
+        l2Poly.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, shiftKey: true }));
+        l2Poly.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, shiftKey: true }));
+        l2Poly.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+        await nextTick();
+
+        expect(container.querySelector('.wm-panel-title')?.textContent?.trim()).toBe('2 Links Selected');
+
+        const bwSelect = container.querySelector<HTMLSelectElement>('#wm-bl-bwlabel')!;
+        bwSelect.value = 'percent';
+        bwSelect.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        container.querySelector<HTMLButtonElement>('[data-testid="bulk-links-apply"]')!.click();
+        await nextTick();
+
+        const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save')!;
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(savedPayloads[0]!.document.links[0]).toMatchObject({ width: 5, bwLabel: 'percent' });
+        expect(savedPayloads[0]!.document.links[1]).toMatchObject({ width: 9, bwLabel: 'percent' });
+
+        // Delete removes BOTH selected links in 1 undoable step
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+        await nextTick();
+        expect(container.querySelectorAll('g[data-link-id]').length).toBe(0);
+
+        // Ctrl+Z restores both links cleanly
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+        await nextTick();
+        expect(container.querySelectorAll('g[data-link-id]').length).toBe(2);
+
+        unmount();
+    });
+
+    it('duplicates selected nodes and internal links with shifted VIA on Ctrl+D / Ctrl+C+V without hijacking input clipboard', async () => {
+        const doc = makeRichDocument();
+        const { container, savedPayloads, unmount } = await mountEditor(doc);
+
+        // Select n1 + n2 only (n3 unselected -> l1 is internal, l2 is partial)
+        container.querySelector<SVGGElement>('g[data-node-id="n1"]')!.dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }),
+        );
+        container.querySelector<SVGGElement>('g[data-node-id="n2"]')!.dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, button: 0, shiftKey: true, clientX: 400, clientY: 100 }),
+        );
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await nextTick();
+
+        // Ctrl+D inside an <input> must NOT duplicate canvas nodes
+        const mapNameInput = container.querySelector<HTMLInputElement>('input[aria-label="Map name"]')!;
+        mapNameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true }));
+        await nextTick();
+        expect(container.querySelectorAll('g[data-node-id]').length).toBe(3);
+
+        // Ctrl+D on window duplicates n1, n2, and internal link l1 (shifting VIA by +20,+20) but NOT l2
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true }));
+        await nextTick();
+
+        const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save')!;
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+
+        const savedDoc = savedPayloads[0]!.document;
+        expect(savedDoc.nodes.map((n) => n.id)).toEqual(['n1', 'n2', 'n3', 'n1_copy', 'n2_copy']);
+        expect(savedDoc.links.map((l) => l.id)).toEqual(['l1', 'l2', 'l1_copy']);
+        const copiedLink = savedDoc.links.find((l) => l.id === 'l1_copy')!;
+        expect(copiedLink.a.nodeId).toBe('n1_copy');
+        expect(copiedLink.b.nodeId).toBe('n2_copy');
+        expect(copiedLink.via).toEqual([
+            { x: 260, y: 120 },
+            { x: 260, y: 220 },
+        ]);
+
+        // Ctrl+C + Ctrl+V cascades clean _copy2 IDs
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+        await nextTick();
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(savedPayloads[1]!.document.nodes.map((n) => n.id)).toContain('n1_copy2');
+        expect(savedPayloads[1]!.document.links.map((l) => l.id)).toContain('l1_copy2');
+
+        unmount();
+    });
+
+    it('renders Export JSON and Duplicate actions in Editor toolbar and posts JSON backups in dual-tab ImportModal', async () => {
+        const duplicateCalls: string[] = [];
+        const { container, unmount } = await mountEditor(makeRichDocument());
+
+        const exportLink = container.querySelector<HTMLAnchorElement>('a[href="/weathermap/api/maps/1/export"]');
+        expect(exportLink).not.toBeNull();
+        expect(exportLink?.textContent).toContain('Export JSON');
+
+        const dupBtn = Array.from(container.querySelectorAll('button')).find(
+            (b) => b.textContent?.trim() === 'Duplicate',
+        );
+        expect(dupBtn).toBeDefined();
+
+        // Intercept POST /duplicate and prevent real jsdom navigation error
+        const assignSpy = vi.fn();
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+            if (typeof url === 'string' && url.endsWith('/duplicate') && init?.method === 'POST') {
+                duplicateCalls.push(url);
+                return new Response(JSON.stringify({ map: { id: 99 }, editUrl: '/weathermap/maps/99/edit' }), {
+                    status: 201,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            if (typeof url === 'string' && url.endsWith('/import-json') && init?.method === 'POST') {
+                return new Response(
+                    JSON.stringify({
+                        map: { id: 55, name: 'Backup East', slug: 'backup-east', editUrl: '/weathermap/maps/55/edit' },
+                        summary: { nodesImported: 4, linksImported: 3, annotationsImported: 1, scalesImported: 1 },
+                        warnings: ['Node n-missing icon asset #999 not found on this server; fell back to built-in router icon.'],
+                    }),
+                    { status: 201, headers: { 'Content-Type': 'application/json' } },
+                );
+            }
+            return new Response('{}', { status: 200 });
+        }));
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...window.location, assign: assignSpy },
+        });
+
+        dupBtn!.click();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(duplicateCalls).toEqual(['/weathermap/api/maps/1/duplicate']);
+        expect(assignSpy).toHaveBeenCalledWith('/weathermap/maps/99/edit');
+        unmount();
+
+        // Mount ImportModal in dual-tab mode and submit a JSON backup
+        const modalHost = document.createElement('div');
+        document.body.appendChild(modalHost);
+        const modalApp = createApp({
+            render: () => h(ImportModal, { open: true }),
+        });
+        modalApp.mount(modalHost);
+        await nextTick();
+
+        const jsonTab = modalHost.querySelector<HTMLButtonElement>('[data-testid="import-tab-json"]');
+        expect(jsonTab).not.toBeNull();
+        jsonTab!.click();
+        await nextTick();
+
+        const textarea = modalHost.querySelector<HTMLTextAreaElement>('#wm-imp-text')!;
+        textarea.value = '{"format":"weathermap-v2-export","document":{}}';
+        textarea.dispatchEvent(new Event('input'));
+        await nextTick();
+
+        const submitBtn = Array.from(modalHost.querySelectorAll('button')).find((b) =>
+            b.textContent?.includes('Import'),
+        )!;
+        submitBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+
+        expect(modalHost.textContent).toContain('Backup East');
+        expect(modalHost.textContent).toContain('4 nodes, 3 links');
+        expect(modalHost.textContent).toContain('icon asset #999 not found');
+        expect(modalHost.querySelector<HTMLAnchorElement>('a[href="/weathermap/maps/55/edit"]')).not.toBeNull();
+
+        modalApp.unmount();
+        modalHost.remove();
+    });
+
+    it('blocks canvas keyboard shortcuts while a modal is open and clears stale ImportModal file state on tab switch or reopen', async () => {
+        const { container, unmount } = await mountEditor(makeRichDocument());
+
+        // Select all 3 nodes on canvas, then open the Import modal
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+        await nextTick();
+        expect(container.querySelectorAll('g[data-node-id]').length).toBe(3);
+
+        const importBtn = Array.from(container.querySelectorAll('button')).find(
+            (b) => b.textContent?.trim() === 'Import',
+        )!;
+        importBtn.click();
+        await nextTick();
+
+        // Pressing Delete or Ctrl+C while ImportModal is open must NOT delete nodes or trigger canvas copy toast
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+        await nextTick();
+        expect(container.querySelectorAll('g[data-node-id]').length).toBe(3);
+        expect(container.textContent).not.toContain('Copied ');
+        unmount();
+
+        // ImportModal clears stale selectedFile when switching tabs and resets state on close/reopen
+        const submittedEntries: Array<{ url: string; hasFile: boolean; content: FormDataEntryValue | null }> = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string, init?: RequestInit) => {
+                const fd = init?.body as FormData;
+                submittedEntries.push({
+                    url: String(url),
+                    hasFile: fd.has('file'),
+                    content: fd.get('content'),
+                });
+                return new Response(
+                    JSON.stringify({
+                        map: { id: 77, name: 'Clean Import', slug: 'clean-import', editUrl: '/weathermap/maps/77/edit' },
+                        summary: { nodesImported: 1, linksImported: 0, annotationsImported: 0, scalesImported: 1 },
+                        warnings: [],
+                    }),
+                    { status: 201, headers: { 'Content-Type': 'application/json' } },
+                );
+            }),
+        );
+
+        const state = reactive({ open: true });
+        const modalHost = document.createElement('div');
+        document.body.appendChild(modalHost);
+        const modalApp = createApp({
+            render: () => h(ImportModal, { open: state.open, onClose: () => (state.open = false) }),
+        });
+        modalApp.mount(modalHost);
+        await nextTick();
+
+        // Simulate picking a .conf file, then switching to Backup .json tab and pasting JSON content
+        const fileInput = modalHost.querySelector<HTMLInputElement>('#wm-imp-file')!;
+        const fakeFile = new File(['WIDTH 1000'], 'legacy.conf', { type: 'text/plain' });
+        Object.defineProperty(fileInput, 'files', { configurable: true, value: [fakeFile] });
+        fileInput.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        modalHost.querySelector<HTMLButtonElement>('[data-testid="import-tab-json"]')!.click();
+        await nextTick();
+
+        const textarea = modalHost.querySelector<HTMLTextAreaElement>('#wm-imp-text')!;
+        textarea.value = '{"canvas":{"width":1000,"height":640},"nodes":[],"links":[]}';
+        textarea.dispatchEvent(new Event('input'));
+        await nextTick();
+
+        const submitBtn = Array.from(modalHost.querySelectorAll('button')).find((b) =>
+            b.textContent?.includes('Import JSON'),
+        )!;
+        submitBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+
+        expect(submittedEntries).toHaveLength(1);
+        expect(submittedEntries[0]!.url).toBe('/weathermap/api/maps/import-json');
+        expect(submittedEntries[0]!.hasFile).toBe(false);
+        expect(String(submittedEntries[0]!.content)).toContain('"width":1000');
+
+        // Close & reopen modal -> must reset back to Classic .conf tab with cleared rawContent
+        state.open = false;
+        await nextTick();
+        state.open = true;
+        await nextTick();
+        expect(modalHost.querySelector<HTMLButtonElement>('[data-testid="import-tab-conf"]')?.classList.contains('wm-btn-active')).toBe(true);
+        expect(modalHost.querySelector<HTMLTextAreaElement>('#wm-imp-text')?.value).toBe('');
+
+        modalApp.unmount();
+        modalHost.remove();
     });
 });

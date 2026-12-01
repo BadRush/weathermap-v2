@@ -30,9 +30,12 @@ Route::middleware(['web', 'auth'])->prefix('weathermap')->name('weathermap.')->g
     Route::prefix('api')->name('api.')->group(function (): void {
         Route::get('/maps', [MapController::class, 'apiIndex'])->name('maps.index');
         Route::post('/maps', [MapController::class, 'apiStore'])->name('maps.store');
+        Route::post('/maps/import-json', [MapController::class, 'apiImportJson'])->name('maps.import-json');
         Route::get('/maps/{map}', [MapController::class, 'apiShow'])->name('maps.show');
         Route::put('/maps/{map}', [MapController::class, 'apiUpdate'])->name('maps.update');
         Route::delete('/maps/{map}', [MapController::class, 'apiDestroy'])->name('maps.destroy');
+        Route::post('/maps/{map}/duplicate', [MapController::class, 'apiDuplicate'])->name('maps.duplicate');
+        Route::get('/maps/{map}/export', [MapController::class, 'apiExport'])->name('maps.export');
         Route::put('/maps/{map}/access', [MapController::class, 'apiUpdateAccess'])->name('maps.access');
         Route::get('/maps/{map}/scene', [SceneController::class, 'show'])
             ->middleware('throttle:120,1')

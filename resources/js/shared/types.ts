@@ -431,3 +431,39 @@ export interface ImportReport {
     warnings: string[];
     skippedDirectives: string[];
 }
+
+export type AlignMode = 'left' | 'center-x' | 'right' | 'top' | 'middle-y' | 'bottom';
+
+export type DistributeAxis = 'horizontal' | 'vertical';
+
+export interface BulkLinkPatch {
+    width?: number;
+    bwLabel?: 'percent' | 'bits' | 'none';
+    viaStyle?: 'curved' | 'angled';
+    arrowStyle?: 'classic' | 'compact';
+    bundleStyle?: BundleStyle;
+    outlineColor?: string;
+    scaleName?: string;
+}
+
+export interface ClipboardSelection {
+    nodes: NodeDef[];
+    annotations: AnnotationDef[];
+    links: LinkDef[];
+}
+
+export interface JsonImportResult {
+    map: {
+        id: number;
+        name: string;
+        slug: string;
+        editUrl: string;
+    };
+    summary: {
+        nodesImported: number;
+        linksImported: number;
+        annotationsImported: number;
+        scalesImported: number;
+    };
+    warnings: string[];
+}

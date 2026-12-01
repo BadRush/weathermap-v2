@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+    alignSelection,
+    applyBulkLinkPatch,
     applyGroupTranslation,
     approxNodeLabelWidth,
     buildArrowPolygon,
@@ -14,9 +16,12 @@ import {
     cloneParallelRoutedLink,
     computeGroupMoveDelta,
     contrastText,
+    copySelection,
+    distributeSelection,
     effectiveNodeDimensions,
     findNearestSegmentIndex,
     nodeLabelPillDimensions,
+    pasteSelection,
     placeLabelOnCenterline,
     resolveEndpointOffset,
     resolveParallelLabelFractions,
@@ -25,7 +30,8 @@ import {
     shouldRenderNodeLabelPill,
     snapOrthogonal,
 } from '../../resources/js/shared/geometry';
-import type { AnnotationDef, LinkDef, NodeDef, ScaleDef } from '../../resources/js/shared/types';
+import { layoutAnnotation } from '../../resources/js/shared/layout';
+import type { AnnotationDef, LinkDef, MapDocument, NodeDef, ScaleDef } from '../../resources/js/shared/types';
 
 interface FixtureData {
     endpointOffsets: Array<{
@@ -428,5 +434,242 @@ describe('TypeScript geometry parity with PHP engine', () => {
             expect(isOrtho, `Segment ${i - 1}->${i} (${p1.x},${p1.y})->(${p2.x},${p2.y}) must be 90° orthogonal`).toBe(true);
         }
         expect(cloned.via[0]!.y).not.toBe(100);
+    });
+
+    it('aligns visual edges and centers across mixed autoWidth boxes, icon nodes, and top-left annotations without negative coords', () => {
+        const makeMixed = () => {
+            const boxNode = {
+                id: 'n-box',
+                label: 'RTR-CORE-JAKARTA-01',
+                x: 120,
+                y: 100,
+                iconType: 'shape:box',
+                iconWidth: 64,
+                iconHeight: 36,
+                labelOffset: 'C',
+                labelFontSize: 11,
+                autoWidth: true,
+            } as NodeDef; // effectiveWidth = 154 -> left = 43, right = 197, top = 82, bottom = 118
+
+            const iconNode = {
+                id: 'n-icon',
+                label: 'SW-1',
+                x: 340,
+                y: 220,
+                iconType: 'builtin',
+                iconWidth: 48,
+                iconHeight: 48,
+                labelOffset: 'S',
+                labelFontSize: 11,
+                autoWidth: true,
+            } as NodeDef; // width = 48 -> left = 316, right = 364, top = 196, bottom = 244
+
+            const ann: AnnotationDef = {
+                id: 'a1',
+                text: 'DC-1 Rack',
+                x: 200,
+                y: 160,
+                style: 'card',
+                align: 'left',
+                fontSize: 12,
+                textColor: '#f1f5f9',
+                bgColor: '#1e293b',
+                borderColor: '#475569',
+                iconAssetId: null,
+                iconPosition: 'left',
+                iconSize: 18,
+                infoUrl: null,
+                zOrder: 500,
+            };
+            const annLayout = layoutAnnotation({
+                lines: ['DC-1 Rack'],
+                style: ann.style,
+                align: ann.align,
+                fontSize: ann.fontSize,
+                hasIcon: false,
+                iconPosition: ann.iconPosition,
+                iconSize: ann.iconSize,
+            });
+            return { nodes: [boxNode, iconNode], annotations: [ann], annLayout };
+        };
+
+        // Align Left
+        {
+            const { nodes, annotations } = makeMixed();
+            expect(alignSelection(nodes, annotations, ['n-box', 'n-icon'], ['a1'], 'left', false, 20, { width: 1200, height: 800 })).toBe(true);
+            const leftBox = nodes[0]!.x - effectiveNodeDimensions(nodes[0]!).width / 2;
+            const leftIcon = nodes[1]!.x - effectiveNodeDimensions(nodes[1]!).width / 2;
+            const leftAnn = annotations[0]!.x;
+            expect(leftBox).toBe(43);
+            expect(leftIcon).toBe(43);
+            expect(leftAnn).toBe(43);
+        }
+
+        // Align Right
+        {
+            const { nodes, annotations, annLayout } = makeMixed();
+            expect(alignSelection(nodes, annotations, ['n-box', 'n-icon'], ['a1'], 'right', false, 20, { width: 1200, height: 800 })).toBe(true);
+            expect(nodes[0]!.x + effectiveNodeDimensions(nodes[0]!).width / 2).toBe(364);
+            expect(nodes[1]!.x + effectiveNodeDimensions(nodes[1]!).width / 2).toBe(364);
+            expect(annotations[0]!.x + annLayout.boxW).toBe(364);
+        }
+
+        // Align Center X
+        {
+            const { nodes, annotations, annLayout } = makeMixed();
+            const expectedAvg = (120 + 340 + (200 + annLayout.boxW / 2)) / 3;
+            expect(alignSelection(nodes, annotations, ['n-box', 'n-icon'], ['a1'], 'center-x', false, 20)).toBe(true);
+            expect(nodes[0]!.x).toBe(Math.round(expectedAvg));
+            expect(nodes[1]!.x).toBe(Math.round(expectedAvg));
+            expect(annotations[0]!.x).toBe(Math.round(expectedAvg - annLayout.boxW / 2));
+        }
+
+        // Align Top & Bottom & Middle Y
+        {
+            const { nodes, annotations } = makeMixed();
+            expect(alignSelection(nodes, annotations, ['n-box', 'n-icon'], ['a1'], 'top', false, 20)).toBe(true);
+            expect(nodes[0]!.y - 18).toBe(82);
+            expect(nodes[1]!.y - 24).toBe(82);
+            expect(annotations[0]!.y).toBe(82);
+        }
+        {
+            const { nodes, annotations, annLayout } = makeMixed();
+            expect(alignSelection(nodes, annotations, ['n-box', 'n-icon'], ['a1'], 'bottom', false, 20)).toBe(true);
+            expect(nodes[0]!.y + 18).toBe(244);
+            expect(nodes[1]!.y + 24).toBe(244);
+            expect(annotations[0]!.y + annLayout.boxH).toBe(244);
+        }
+        {
+            const { nodes, annotations, annLayout } = makeMixed();
+            const expectedMid = (100 + 220 + (160 + annLayout.boxH / 2)) / 3;
+            expect(alignSelection(nodes, annotations, ['n-box', 'n-icon'], ['a1'], 'middle-y', false, 20)).toBe(true);
+            expect(nodes[0]!.y).toBe(Math.round(expectedMid));
+            expect(nodes[1]!.y).toBe(Math.round(expectedMid));
+            expect(annotations[0]!.y).toBe(Math.round(expectedMid - annLayout.boxH / 2));
+        }
+
+        // Clamps non-negatively when leftmost item overflows left edge
+        {
+            const { nodes, annotations } = makeMixed();
+            nodes[0]!.x = 10; // left = 10 - 77 = -67
+            alignSelection(nodes, annotations, ['n-box', 'n-icon'], ['a1'], 'left', false, 20, { width: 1200, height: 800 });
+            expect(nodes[0]!.x - effectiveNodeDimensions(nodes[0]!).width / 2).toBeGreaterThanOrEqual(0);
+            expect(nodes[1]!.x - effectiveNodeDimensions(nodes[1]!).width / 2).toBeGreaterThanOrEqual(0);
+            expect(annotations[0]!.x).toBeGreaterThanOrEqual(0);
+        }
+    });
+
+    it('distributes 3+ items evenly along horizontal and vertical axes and ignores fewer than 3', () => {
+        const nodes = [
+            { id: 'n1', label: 'A', x: 100, y: 100, iconType: 'shape:box', iconWidth: 60, iconHeight: 36, autoWidth: false },
+            { id: 'n2', label: 'B', x: 180, y: 140, iconType: 'shape:box', iconWidth: 60, iconHeight: 36, autoWidth: false },
+            { id: 'n3', label: 'C', x: 500, y: 400, iconType: 'shape:box', iconWidth: 60, iconHeight: 36, autoWidth: false },
+        ] as NodeDef[];
+
+        expect(distributeSelection(nodes, [], ['n1', 'n2'], [], 'horizontal', false, 20)).toBe(false);
+        expect(distributeSelection(nodes, [], ['n1', 'n2', 'n3'], [], 'horizontal', false, 20)).toBe(true);
+        expect(nodes.map((n) => n.x)).toEqual([100, 300, 500]);
+
+        expect(distributeSelection(nodes, [], ['n1', 'n2', 'n3'], [], 'vertical', false, 20)).toBe(true);
+        expect(nodes.map((n) => n.y)).toEqual([100, 250, 400]);
+    });
+
+    it('copies and pastes nodes, annotations, and internal links with shifted VIA points and clean _copy IDs', () => {
+        const doc = {
+            schemaVersion: 1,
+            canvas: { width: 1200, height: 800 },
+            nodes: [
+                { id: 'n1', label: 'R1', x: 100, y: 100 },
+                { id: 'n2', label: 'R2', x: 300, y: 100 },
+                { id: 'n3', label: 'R3', x: 500, y: 100 },
+            ],
+            annotations: [
+                { id: 'a1', text: 'Site A', x: 120, y: 40 },
+            ],
+            links: [
+                {
+                    id: 'l-internal',
+                    a: { nodeId: 'n1', offset: 'C' },
+                    b: { nodeId: 'n2', offset: 'C' },
+                    via: [{ x: 200, y: 180 }],
+                    width: 6,
+                },
+                {
+                    id: 'l-partial',
+                    a: { nodeId: 'n2', offset: 'C' },
+                    b: { nodeId: 'n3', offset: 'C' },
+                    via: [{ x: 400, y: 180 }],
+                    width: 6,
+                },
+            ],
+            scales: [],
+            legend: {},
+            settings: {},
+        } as unknown as MapDocument;
+
+        expect(copySelection(doc, [], [])).toBeNull();
+
+        const clip = copySelection(doc, ['n1', 'n2'], ['a1']);
+        expect(clip).not.toBeNull();
+        expect(clip!.links.map((l) => l.id)).toEqual(['l-internal']);
+
+        const firstPaste = pasteSelection(doc, clip!, 40, 40);
+        expect(firstPaste.nodeIds).toEqual(['n1_copy', 'n2_copy']);
+        expect(firstPaste.annotationIds).toEqual(['a1_copy']);
+        expect(firstPaste.linkIds).toEqual(['l-internal_copy']);
+
+        const pastedLink = doc.links.find((l) => l.id === 'l-internal_copy')!;
+        expect(pastedLink.a.nodeId).toBe('n1_copy');
+        expect(pastedLink.b.nodeId).toBe('n2_copy');
+        expect(pastedLink.via).toEqual([{ x: 240, y: 220 }]);
+        expect(doc.links.some((l) => l.id.startsWith('l-partial_copy'))).toBe(false);
+
+        // Copying the copy strips trailing _copy suffix cleanly -> _copy2 (NOT _copy_copy)
+        const clip2 = copySelection(doc, firstPaste.nodeIds, firstPaste.annotationIds)!;
+        const secondPaste = pasteSelection(doc, clip2, 40, 40);
+        expect(secondPaste.nodeIds).toEqual(['n1_copy2', 'n2_copy2']);
+        expect(secondPaste.annotationIds).toEqual(['a1_copy2']);
+        expect(secondPaste.linkIds).toEqual(['l-internal_copy2']);
+    });
+
+    it('applies partial BulkLinkPatch updates without overwriting omitted fields or untargeted links', () => {
+        const links = [
+            {
+                id: 'l1',
+                width: 5,
+                bwLabel: 'bits',
+                viaStyle: 'angled',
+                arrowStyle: 'classic',
+                bundleStyle: 'none',
+                outlineColor: '#0f172a',
+                scaleName: 'DEFAULT',
+            },
+            {
+                id: 'l2',
+                width: 7,
+                bwLabel: 'bits',
+                viaStyle: 'curved',
+                arrowStyle: 'compact',
+                bundleStyle: 'none',
+                outlineColor: '#0f172a',
+                scaleName: 'DEFAULT',
+            },
+            {
+                id: 'l3',
+                width: 4,
+                bwLabel: 'none',
+                viaStyle: 'angled',
+                arrowStyle: 'classic',
+                bundleStyle: 'none',
+                outlineColor: '#0f172a',
+                scaleName: 'DEFAULT',
+            },
+        ] as LinkDef[];
+
+        const updated = applyBulkLinkPatch(links, ['l1', 'l2'], { bwLabel: 'percent', bundleStyle: 'ring' });
+        expect(updated).toBe(2);
+        expect(links[0]).toMatchObject({ width: 5, bwLabel: 'percent', viaStyle: 'angled', bundleStyle: 'ring' });
+        expect(links[1]).toMatchObject({ width: 7, bwLabel: 'percent', viaStyle: 'curved', bundleStyle: 'ring' });
+        expect(links[2]).toMatchObject({ width: 4, bwLabel: 'none', bundleStyle: 'none' });
     });
 });

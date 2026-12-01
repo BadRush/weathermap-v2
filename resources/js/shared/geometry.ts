@@ -1,8 +1,14 @@
+import { layoutAnnotation } from './layout';
 import type {
+    AlignMode,
     AnnotationDef,
     BuiltinIconName,
+    BulkLinkPatch,
     BundleStyle,
+    ClipboardSelection,
+    DistributeAxis,
     LinkDef,
+    MapDocument,
     NodeDef,
     Point,
     ScaleDef,
@@ -1170,4 +1176,398 @@ export function selectItemsInMarquee(
         .filter((a) => a.x >= bounds.minX && a.x <= bounds.maxX && a.y >= bounds.minY && a.y <= bounds.maxY)
         .map((a) => a.id);
     return { nodeIds, annotationIds };
+}
+
+interface SelectionBoundsItem {
+    kind: 'node' | 'annotation';
+    id: string;
+    order: number;
+    width: number;
+    height: number;
+    left: number;
+    centerX: number;
+    right: number;
+    top: number;
+    middleY: number;
+    bottom: number;
+    setX: (x: number) => boolean;
+    setY: (y: number) => boolean;
+    minAnchorX: number;
+    maxAnchorX: number;
+    minAnchorY: number;
+    maxAnchorY: number;
+}
+
+function snapCoord(value: number, snapToGrid: boolean, gridSize: number): number {
+    if (!snapToGrid) {
+        return Math.round(value);
+    }
+    const step = gridSize > 0 ? gridSize : 20;
+    return Math.round(value / step) * step;
+}
+
+function clampCoord(value: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, value));
+}
+
+function collectSelectionBounds(
+    nodes: NodeDef[],
+    annotations: AnnotationDef[],
+    nodeIds: ReadonlyArray<string>,
+    annotationIds: ReadonlyArray<string>,
+    canvasBounds?: { width: number; height: number },
+): SelectionBoundsItem[] {
+    const nodeSet = new Set(nodeIds);
+    const annSet = new Set(annotationIds);
+    const items: SelectionBoundsItem[] = [];
+    let order = 0;
+
+    for (const node of nodes) {
+        if (!nodeSet.has(node.id)) continue;
+        const dims = effectiveNodeDimensions(node);
+        const hw = dims.width / 2;
+        const hh = dims.height / 2;
+        const minX = Math.ceil(hw);
+        const minY = Math.ceil(hh);
+        const maxX = canvasBounds ? Math.max(minX, Math.floor(canvasBounds.width - hw)) : Number.POSITIVE_INFINITY;
+        const maxY = canvasBounds ? Math.max(minY, Math.floor(canvasBounds.height - hh)) : Number.POSITIVE_INFINITY;
+
+        items.push({
+            kind: 'node',
+            id: node.id,
+            order: order++,
+            width: dims.width,
+            height: dims.height,
+            left: node.x - hw,
+            centerX: node.x,
+            right: node.x + hw,
+            top: node.y - hh,
+            middleY: node.y,
+            bottom: node.y + hh,
+            minAnchorX: minX,
+            maxAnchorX: maxX,
+            minAnchorY: minY,
+            maxAnchorY: maxY,
+            setX: (x: number) => {
+                if (node.x === x) return false;
+                node.x = x;
+                return true;
+            },
+            setY: (y: number) => {
+                if (node.y === y) return false;
+                node.y = y;
+                return true;
+            },
+        });
+    }
+
+    for (const ann of annotations) {
+        if (!annSet.has(ann.id)) continue;
+        const lines = (ann.text ?? '').replace(/\r\n|\r/g, '\n').split('\n');
+        const layout = layoutAnnotation({
+            lines,
+            style: ann.style ?? 'card',
+            align: ann.align ?? 'left',
+            fontSize: ann.fontSize ?? 12,
+            hasIcon: ann.iconAssetId !== null && ann.iconAssetId !== undefined,
+            iconPosition: ann.iconPosition ?? 'left',
+            iconSize: ann.iconSize ?? 18,
+        });
+        const maxX = canvasBounds ? Math.max(0, Math.floor(canvasBounds.width - layout.boxW)) : Number.POSITIVE_INFINITY;
+        const maxY = canvasBounds ? Math.max(0, Math.floor(canvasBounds.height - layout.boxH)) : Number.POSITIVE_INFINITY;
+
+        items.push({
+            kind: 'annotation',
+            id: ann.id,
+            order: order++,
+            width: layout.boxW,
+            height: layout.boxH,
+            left: ann.x,
+            centerX: ann.x + layout.boxW / 2,
+            right: ann.x + layout.boxW,
+            top: ann.y,
+            middleY: ann.y + layout.boxH / 2,
+            bottom: ann.y + layout.boxH,
+            minAnchorX: 0,
+            maxAnchorX: maxX,
+            minAnchorY: 0,
+            maxAnchorY: maxY,
+            setX: (x: number) => {
+                if (ann.x === x) return false;
+                ann.x = x;
+                return true;
+            },
+            setY: (y: number) => {
+                if (ann.y === y) return false;
+                ann.y = y;
+                return true;
+            },
+        });
+    }
+
+    return items;
+}
+
+export function alignSelection(
+    nodes: NodeDef[],
+    annotations: AnnotationDef[],
+    nodeIds: ReadonlyArray<string>,
+    annotationIds: ReadonlyArray<string>,
+    mode: AlignMode,
+    snapToGrid: boolean,
+    gridSize: number,
+    canvasBounds?: { width: number; height: number },
+): boolean {
+    const items = collectSelectionBounds(nodes, annotations, nodeIds, annotationIds, canvasBounds);
+    if (items.length < 2) {
+        return false;
+    }
+
+    let changed = false;
+
+    if (mode === 'left') {
+        const target = Math.max(0, Math.min(...items.map((it) => it.left)));
+        for (const it of items) {
+            const rawAnchor = it.kind === 'node' ? target + it.width / 2 : target;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorX, it.maxAnchorX);
+            if (it.setX(next)) changed = true;
+        }
+    } else if (mode === 'right') {
+        const target = Math.max(...items.map((it) => it.right));
+        for (const it of items) {
+            const rawAnchor = it.kind === 'node' ? target - it.width / 2 : target - it.width;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorX, it.maxAnchorX);
+            if (it.setX(next)) changed = true;
+        }
+    } else if (mode === 'center-x') {
+        const target = items.reduce((acc, it) => acc + it.centerX, 0) / items.length;
+        for (const it of items) {
+            const rawAnchor = it.kind === 'node' ? target : target - it.width / 2;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorX, it.maxAnchorX);
+            if (it.setX(next)) changed = true;
+        }
+    } else if (mode === 'top') {
+        const target = Math.max(0, Math.min(...items.map((it) => it.top)));
+        for (const it of items) {
+            const rawAnchor = it.kind === 'node' ? target + it.height / 2 : target;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorY, it.maxAnchorY);
+            if (it.setY(next)) changed = true;
+        }
+    } else if (mode === 'bottom') {
+        const target = Math.max(...items.map((it) => it.bottom));
+        for (const it of items) {
+            const rawAnchor = it.kind === 'node' ? target - it.height / 2 : target - it.height;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorY, it.maxAnchorY);
+            if (it.setY(next)) changed = true;
+        }
+    } else if (mode === 'middle-y') {
+        const target = items.reduce((acc, it) => acc + it.middleY, 0) / items.length;
+        for (const it of items) {
+            const rawAnchor = it.kind === 'node' ? target : target - it.height / 2;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorY, it.maxAnchorY);
+            if (it.setY(next)) changed = true;
+        }
+    }
+
+    return changed;
+}
+
+export function distributeSelection(
+    nodes: NodeDef[],
+    annotations: AnnotationDef[],
+    nodeIds: ReadonlyArray<string>,
+    annotationIds: ReadonlyArray<string>,
+    axis: DistributeAxis,
+    snapToGrid: boolean,
+    gridSize: number,
+    canvasBounds?: { width: number; height: number },
+): boolean {
+    const items = collectSelectionBounds(nodes, annotations, nodeIds, annotationIds, canvasBounds);
+    if (items.length < 3) {
+        return false;
+    }
+
+    const sorted = [...items].sort((a, b) => {
+        const diff = axis === 'horizontal' ? a.centerX - b.centerX : a.middleY - b.middleY;
+        return Math.abs(diff) > 1e-6 ? diff : a.order - b.order;
+    });
+
+    const first = sorted[0]!;
+    const last = sorted[sorted.length - 1]!;
+    const minCenter = axis === 'horizontal' ? first.centerX : first.middleY;
+    const maxCenter = axis === 'horizontal' ? last.centerX : last.middleY;
+    const span = maxCenter - minCenter;
+    let changed = false;
+
+    for (let i = 1; i < sorted.length - 1; i++) {
+        const it = sorted[i]!;
+        const targetCenter = minCenter + (span * i) / (sorted.length - 1);
+        if (axis === 'horizontal') {
+            const rawAnchor = it.kind === 'node' ? targetCenter : targetCenter - it.width / 2;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorX, it.maxAnchorX);
+            if (it.setX(next)) changed = true;
+        } else {
+            const rawAnchor = it.kind === 'node' ? targetCenter : targetCenter - it.height / 2;
+            const next = clampCoord(snapCoord(rawAnchor, snapToGrid, gridSize), it.minAnchorY, it.maxAnchorY);
+            if (it.setY(next)) changed = true;
+        }
+    }
+
+    return changed;
+}
+
+function nextCopyId(sourceId: string, existingIds: Set<string>): string {
+    const base = sourceId.replace(/_copy\d*$/, '') || sourceId;
+    let candidate = `${base}_copy`;
+    let suffix = 2;
+    while (existingIds.has(candidate)) {
+        candidate = `${base}_copy${suffix}`;
+        suffix++;
+    }
+    existingIds.add(candidate);
+    return candidate;
+}
+
+export function copySelection(
+    doc: MapDocument,
+    nodeIds: ReadonlyArray<string>,
+    annotationIds: ReadonlyArray<string>,
+): ClipboardSelection | null {
+    const nodeSet = new Set(nodeIds);
+    const annSet = new Set(annotationIds);
+
+    const nodes = doc.nodes
+        .filter((n) => nodeSet.has(n.id))
+        .map((n) => JSON.parse(JSON.stringify(n)) as NodeDef);
+    const annotations = doc.annotations
+        .filter((a) => annSet.has(a.id))
+        .map((a) => JSON.parse(JSON.stringify(a)) as AnnotationDef);
+
+    if (nodes.length === 0 && annotations.length === 0) {
+        return null;
+    }
+
+    const links = doc.links
+        .filter((l) => nodeSet.has(l.a.nodeId) && nodeSet.has(l.b.nodeId))
+        .map((l) => JSON.parse(JSON.stringify(l)) as LinkDef);
+
+    return { nodes, annotations, links };
+}
+
+export function pasteSelection(
+    doc: MapDocument,
+    clipboard: ClipboardSelection,
+    offsetX: number,
+    offsetY: number,
+    snapToGrid = false,
+    gridSize = 20,
+): { nodeIds: string[]; annotationIds: string[]; linkIds: string[] } {
+    const existingNodeIds = new Set(doc.nodes.map((n) => n.id));
+    const existingAnnIds = new Set(doc.annotations.map((a) => a.id));
+    const existingLinkIds = new Set(doc.links.map((l) => l.id));
+
+    const maxX = Math.max(20, (doc.canvas?.width ?? 1200) - 20);
+    const maxY = Math.max(20, (doc.canvas?.height ?? 800) - 20);
+    const clampCanvas = (val: number, max: number) => Math.max(20, Math.min(max, val));
+
+    const nodeIdMap = new Map<string, string>();
+    const pastedNodeIds: string[] = [];
+    for (const src of clipboard.nodes) {
+        const cloned = JSON.parse(JSON.stringify(src)) as NodeDef;
+        const newId = nextCopyId(src.id, existingNodeIds);
+        cloned.id = newId;
+        cloned.x = clampCanvas(snapCoord(src.x + offsetX, snapToGrid, gridSize), maxX);
+        cloned.y = clampCanvas(snapCoord(src.y + offsetY, snapToGrid, gridSize), maxY);
+        nodeIdMap.set(src.id, newId);
+        doc.nodes.push(cloned);
+        pastedNodeIds.push(newId);
+    }
+
+    const pastedAnnIds: string[] = [];
+    for (const src of clipboard.annotations) {
+        const cloned = JSON.parse(JSON.stringify(src)) as AnnotationDef;
+        const newId = nextCopyId(src.id, existingAnnIds);
+        cloned.id = newId;
+        cloned.x = clampCanvas(snapCoord(src.x + offsetX, snapToGrid, gridSize), maxX);
+        cloned.y = clampCanvas(snapCoord(src.y + offsetY, snapToGrid, gridSize), maxY);
+        doc.annotations.push(cloned);
+        pastedAnnIds.push(newId);
+    }
+
+    const pastedLinkIds: string[] = [];
+    for (const src of clipboard.links) {
+        const newA = nodeIdMap.get(src.a.nodeId);
+        const newB = nodeIdMap.get(src.b.nodeId);
+        if (!newA || !newB) continue;
+
+        const cloned = JSON.parse(JSON.stringify(src)) as LinkDef;
+        const newId = nextCopyId(src.id, existingLinkIds);
+        cloned.id = newId;
+        cloned.a = { ...cloned.a, nodeId: newA };
+        cloned.b = { ...cloned.b, nodeId: newB };
+        cloned.via = (cloned.via ?? []).map((vp) => ({
+            x: clampCanvas(snapCoord(vp.x + offsetX, snapToGrid, gridSize), maxX),
+            y: clampCanvas(snapCoord(vp.y + offsetY, snapToGrid, gridSize), maxY),
+        }));
+        doc.links.push(cloned);
+        pastedLinkIds.push(newId);
+    }
+
+    return {
+        nodeIds: pastedNodeIds,
+        annotationIds: pastedAnnIds,
+        linkIds: pastedLinkIds,
+    };
+}
+
+export function applyBulkLinkPatch(
+    links: LinkDef[],
+    linkIds: ReadonlyArray<string>,
+    patch: BulkLinkPatch,
+): number {
+    const targetSet = new Set(linkIds);
+    let updated = 0;
+
+    for (const link of links) {
+        if (!targetSet.has(link.id)) continue;
+        let linkChanged = false;
+
+        if (patch.width !== undefined && Number.isFinite(patch.width)) {
+            const clampedWidth = Math.max(1, Math.min(40, Math.round(patch.width)));
+            if (link.width !== clampedWidth) {
+                link.width = clampedWidth;
+                linkChanged = true;
+            }
+        }
+        if (patch.bwLabel !== undefined && link.bwLabel !== patch.bwLabel) {
+            link.bwLabel = patch.bwLabel;
+            linkChanged = true;
+        }
+        if (patch.viaStyle !== undefined && link.viaStyle !== patch.viaStyle) {
+            link.viaStyle = patch.viaStyle;
+            linkChanged = true;
+        }
+        if (patch.arrowStyle !== undefined && link.arrowStyle !== patch.arrowStyle) {
+            link.arrowStyle = patch.arrowStyle;
+            linkChanged = true;
+        }
+        if (patch.bundleStyle !== undefined && (link.bundleStyle ?? 'none') !== patch.bundleStyle) {
+            link.bundleStyle = patch.bundleStyle;
+            linkChanged = true;
+        }
+        if (patch.outlineColor !== undefined && patch.outlineColor !== '' && link.outlineColor !== patch.outlineColor) {
+            link.outlineColor = patch.outlineColor;
+            linkChanged = true;
+        }
+        if (patch.scaleName !== undefined && patch.scaleName !== '' && link.scaleName !== patch.scaleName) {
+            link.scaleName = patch.scaleName;
+            linkChanged = true;
+        }
+
+        if (linkChanged) {
+            updated++;
+        }
+    }
+
+    return updated;
 }

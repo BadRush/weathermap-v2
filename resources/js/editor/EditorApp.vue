@@ -4,6 +4,8 @@ import { ApiError, apiGet, apiJson } from '../shared/api';
 import {
     type AlignGuide,
     type GroupDragSnapshot,
+    alignSelection,
+    applyBulkLinkPatch,
     applyGroupTranslation,
     buildArrowPolygon,
     buildBundleMarker,
@@ -14,10 +16,13 @@ import {
     classicDefaultScale,
     cloneParallelRoutedLink,
     computeGroupMoveDelta,
+    copySelection,
+    distributeSelection,
     effectiveNodeDimensions,
     findNearestSegmentIndex,
     lerp,
     nodeLabelPillDimensions,
+    pasteSelection,
     placeLabelOnCenterline,
     placeNodeLabel,
     polygonToSvgPoints,
@@ -32,9 +37,13 @@ import {
 import { approxTextWidth, layoutAnnotation, layoutStaticBadge } from '../shared/layout';
 import type {
     AccessRule,
+    AlignMode,
     AnnotationDef,
     AssetItem,
     AssetKind,
+    BulkLinkPatch,
+    ClipboardSelection,
+    DistributeAxis,
     LegendDef,
     LinkDef,
     MapDetail,
@@ -70,10 +79,13 @@ const errorBanner = ref<string | null>(null);
 
 const tool = ref<ToolMode>('select');
 const selectedNodeIds = ref<string[]>([]);
-const selectedLinkId = ref<string | null>(null);
+const selectedLinkIds = ref<string[]>([]);
 const selectedAnnotationIds = ref<string[]>([]);
 const selectedCanvasItem = ref<'title' | 'timestamp' | null>(null);
 const selectedViaIndex = ref<number | null>(null);
+const clipboard = ref<ClipboardSelection | null>(null);
+const pasteCascadeCount = ref(0);
+const duplicating = ref(false);
 const linkStartNodeId = ref<string | null>(null);
 const newLinkViaStyle = ref<'angled' | 'curved'>('angled');
 const draftLinkWaypoints = ref<Point[]>([]);
@@ -129,8 +141,23 @@ const selectedNode = computed<NodeDef | null>(() => {
 });
 
 const selectedLink = computed<LinkDef | null>(() => {
-    if (!doc.value || !selectedLinkId.value) return null;
-    return doc.value.links.find((l) => l.id === selectedLinkId.value) ?? null;
+    if (
+        !doc.value ||
+        selectedLinkIds.value.length !== 1 ||
+        selectedNodeIds.value.length > 0 ||
+        selectedAnnotationIds.value.length > 0
+    ) {
+        return null;
+    }
+    return doc.value.links.find((l) => l.id === selectedLinkIds.value[0]) ?? null;
+});
+
+const connectedLinkIds = computed<string[]>(() => {
+    if (!doc.value || selectedNodeIds.value.length < 2) return [];
+    const nodeSet = new Set(selectedNodeIds.value);
+    return doc.value.links
+        .filter((l) => nodeSet.has(l.a.nodeId) && nodeSet.has(l.b.nodeId))
+        .map((l) => l.id);
 });
 
 const selectedAnnotation = computed<AnnotationDef | null>(() => {
@@ -397,14 +424,15 @@ function pruneSelection(): void {
     if (!doc.value) return;
     const nodeIds = new Set(doc.value.nodes.map((n) => n.id));
     const annIds = new Set(doc.value.annotations.map((a) => a.id));
+    const linkIds = new Set(doc.value.links.map((l) => l.id));
     selectedNodeIds.value = selectedNodeIds.value.filter((id) => nodeIds.has(id));
     selectedAnnotationIds.value = selectedAnnotationIds.value.filter((id) => annIds.has(id));
-    if (selectedLinkId.value) {
-        const link = doc.value.links.find((l) => l.id === selectedLinkId.value);
-        if (!link) {
-            selectedLinkId.value = null;
-            selectedViaIndex.value = null;
-        } else if (selectedViaIndex.value !== null && selectedViaIndex.value >= link.via.length) {
+    selectedLinkIds.value = selectedLinkIds.value.filter((id) => linkIds.has(id));
+    if (selectedLinkIds.value.length !== 1) {
+        selectedViaIndex.value = null;
+    } else {
+        const link = doc.value.links.find((l) => l.id === selectedLinkIds.value[0]);
+        if (!link || (selectedViaIndex.value !== null && selectedViaIndex.value >= link.via.length)) {
             selectedViaIndex.value = null;
         }
     }
@@ -533,7 +561,7 @@ function onCanvasMouseDown(e: MouseEvent): void {
             maxValue: 100,
         });
         selectedNodeIds.value = [id];
-        selectedLinkId.value = null;
+        selectedLinkIds.value = [];
         selectedAnnotationIds.value = [];
         selectedCanvasItem.value = null;
         tool.value = 'select';
@@ -568,7 +596,7 @@ function onCanvasMouseDown(e: MouseEvent): void {
         });
         selectedAnnotationIds.value = [id];
         selectedNodeIds.value = [];
-        selectedLinkId.value = null;
+        selectedLinkIds.value = [];
         selectedCanvasItem.value = null;
         selectedViaIndex.value = null;
         tool.value = 'select';
@@ -596,7 +624,7 @@ function onCanvasMouseDown(e: MouseEvent): void {
 
     if (tool.value === 'select') {
         selectedNodeIds.value = [];
-        selectedLinkId.value = null;
+        selectedLinkIds.value = [];
         selectedAnnotationIds.value = [];
         selectedCanvasItem.value = null;
         selectedViaIndex.value = null;
@@ -655,7 +683,7 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
             draftCursorPos.value = null;
             alignGuides.value = [];
             selectedNodeIds.value = [];
-            selectedLinkId.value = id;
+            selectedLinkIds.value = [id];
             selectedAnnotationIds.value = [];
             selectedCanvasItem.value = null;
             selectedViaIndex.value = null;
@@ -669,7 +697,7 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
         return;
     }
 
-    selectedLinkId.value = null;
+    selectedLinkIds.value = [];
     selectedCanvasItem.value = null;
     selectedViaIndex.value = null;
     let deselected = false;
@@ -698,14 +726,28 @@ function onNodeMouseDown(node: NodeDef, e: MouseEvent): void {
     }
 }
 
+function onLinkMouseDown(e: MouseEvent): void {
+    if (tool.value === 'select' && e.button === 0 && !e.altKey) {
+        e.stopPropagation();
+    }
+}
+
 function onLinkClick(link: LinkDef, e: MouseEvent): void {
     e.stopPropagation();
     if (tool.value !== 'select') return;
     selectedNodeIds.value = [];
     selectedAnnotationIds.value = [];
     selectedCanvasItem.value = null;
-    selectedLinkId.value = link.id;
     selectedViaIndex.value = null;
+    if (e.shiftKey) {
+        if (selectedLinkIds.value.includes(link.id)) {
+            selectedLinkIds.value = selectedLinkIds.value.filter((id) => id !== link.id);
+        } else {
+            selectedLinkIds.value = [...selectedLinkIds.value, link.id];
+        }
+    } else {
+        selectedLinkIds.value = [link.id];
+    }
 }
 
 function onLinkDoubleClick(link: LinkDef, e: MouseEvent): void {
@@ -714,7 +756,7 @@ function onLinkDoubleClick(link: LinkDef, e: MouseEvent): void {
     const controlPts = getLinkControlPoints(link);
     const segIdx = findNearestSegmentIndex(controlPts, pt);
     link.via.splice(segIdx, 0, { x: snap(pt.x), y: snap(pt.y) });
-    selectedLinkId.value = link.id;
+    selectedLinkIds.value = [link.id];
     selectedViaIndex.value = segIdx;
     selectedNodeIds.value = [];
     selectedAnnotationIds.value = [];
@@ -725,7 +767,7 @@ function onLinkDoubleClick(link: LinkDef, e: MouseEvent): void {
 function onMidpointMouseDown(link: LinkDef, segmentIndex: number, pt: Point, e: MouseEvent): void {
     e.stopPropagation();
     link.via.splice(segmentIndex, 0, { x: snap(pt.x), y: snap(pt.y) });
-    selectedLinkId.value = link.id;
+    selectedLinkIds.value = [link.id];
     selectedViaIndex.value = segmentIndex;
     selectedNodeIds.value = [];
     selectedAnnotationIds.value = [];
@@ -735,7 +777,7 @@ function onMidpointMouseDown(link: LinkDef, segmentIndex: number, pt: Point, e: 
 
 function onViaMouseDown(link: LinkDef, idx: number, e: MouseEvent): void {
     e.stopPropagation();
-    selectedLinkId.value = link.id;
+    selectedLinkIds.value = [link.id];
     selectedViaIndex.value = idx;
     selectedNodeIds.value = [];
     selectedAnnotationIds.value = [];
@@ -746,7 +788,7 @@ function onViaMouseDown(link: LinkDef, idx: number, e: MouseEvent): void {
 function onLinkBadgeMouseDown(link: LinkDef, anchor: Point, e: MouseEvent): void {
     if (e.button !== 0 || tool.value !== 'select') return;
     e.stopPropagation();
-    selectedLinkId.value = link.id;
+    selectedLinkIds.value = [link.id];
     selectedViaIndex.value = null;
     selectedNodeIds.value = [];
     selectedAnnotationIds.value = [];
@@ -770,7 +812,7 @@ function onLinkBadgeMouseDown(link: LinkDef, anchor: Point, e: MouseEvent): void
 function onAnnotationMouseDown(ann: AnnotationDef, e: MouseEvent): void {
     if (!doc.value || e.button !== 0 || tool.value !== 'select') return;
     e.stopPropagation();
-    selectedLinkId.value = null;
+    selectedLinkIds.value = [];
     selectedCanvasItem.value = null;
     selectedViaIndex.value = null;
     let deselected = false;
@@ -804,7 +846,7 @@ function onTitleMouseDown(e: MouseEvent): void {
     e.stopPropagation();
     selectedNodeIds.value = [];
     selectedAnnotationIds.value = [];
-    selectedLinkId.value = null;
+    selectedLinkIds.value = [];
     selectedViaIndex.value = null;
     selectedCanvasItem.value = 'title';
     dragState.value = {
@@ -820,7 +862,7 @@ function onTimestampMouseDown(e: MouseEvent): void {
     e.stopPropagation();
     selectedNodeIds.value = [];
     selectedAnnotationIds.value = [];
-    selectedLinkId.value = null;
+    selectedLinkIds.value = [];
     selectedViaIndex.value = null;
     selectedCanvasItem.value = 'timestamp';
     dragState.value = {
@@ -955,7 +997,7 @@ function onCloneParallelLink(): void {
 
     const cloned = cloneParallelRoutedLink(routeTemplate, nodeA, nodeB, siblings.length, newId);
     doc.value.links.push(cloned);
-    selectedLinkId.value = cloned.id;
+    selectedLinkIds.value = [cloned.id];
     selectedViaIndex.value = null;
     commitHistory();
     showToast(`Cloned parallel link (${cloned.id})`);
@@ -1137,9 +1179,10 @@ function deleteSelected(): void {
         commitHistory();
         return;
     }
-    if (selectedLinkId.value) {
-        doc.value.links = doc.value.links.filter((l) => l.id !== selectedLinkId.value);
-        selectedLinkId.value = null;
+    if (selectedLinkIds.value.length > 0) {
+        const removedLinks = new Set(selectedLinkIds.value);
+        doc.value.links = doc.value.links.filter((l) => !removedLinks.has(l.id));
+        selectedLinkIds.value = [];
         selectedViaIndex.value = null;
         commitHistory();
         return;
@@ -1202,21 +1245,175 @@ function onApplyScaleLegend(payload: { scales: ScaleDef[]; legend: LegendDef }):
     commitHistory();
 }
 
-function onKeydown(e: KeyboardEvent): void {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+function onAlignSelection(mode: AlignMode): void {
+    if (!doc.value) return;
+    const changed = alignSelection(
+        doc.value.nodes,
+        doc.value.annotations,
+        selectedNodeIds.value,
+        selectedAnnotationIds.value,
+        mode,
+        Boolean(doc.value.settings.snapToGrid),
+        doc.value.settings.gridSize || 20,
+        { width: doc.value.canvas.width, height: doc.value.canvas.height },
+    );
+    if (changed) {
+        commitHistory();
+        showToast(`Aligned selection (${mode})`);
+    }
+}
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+function onDistributeSelection(axis: DistributeAxis): void {
+    if (!doc.value) return;
+    const changed = distributeSelection(
+        doc.value.nodes,
+        doc.value.annotations,
+        selectedNodeIds.value,
+        selectedAnnotationIds.value,
+        axis,
+        Boolean(doc.value.settings.snapToGrid),
+        doc.value.settings.gridSize || 20,
+        { width: doc.value.canvas.width, height: doc.value.canvas.height },
+    );
+    if (changed) {
+        commitHistory();
+        showToast(`Distributed ${axis === 'horizontal' ? 'horizontally' : 'vertically'}`);
+    }
+}
+
+function onBulkEditLinks(payload: { linkIds: string[]; patch: BulkLinkPatch }): void {
+    if (!doc.value) return;
+    const updated = applyBulkLinkPatch(doc.value.links, payload.linkIds, payload.patch);
+    if (updated > 0) {
+        commitHistory();
+        showToast(`Updated ${updated} ${updated === 1 ? 'link' : 'links'}`);
+    }
+}
+
+function onCopySelection(): void {
+    if (!doc.value) return;
+    const clip = copySelection(doc.value, selectedNodeIds.value, selectedAnnotationIds.value);
+    if (!clip) return;
+    clipboard.value = clip;
+    pasteCascadeCount.value = 0;
+    const count = clip.nodes.length + clip.annotations.length;
+    showToast(`Copied ${count} ${count === 1 ? 'item' : 'items'}`);
+}
+
+function onPasteSelection(): void {
+    if (!doc.value || !clipboard.value) return;
+    pasteCascadeCount.value += 1;
+    const step = doc.value.settings.gridSize || 20;
+    const offset = pasteCascadeCount.value * step;
+    const pasted = pasteSelection(
+        doc.value,
+        clipboard.value,
+        offset,
+        offset,
+        Boolean(doc.value.settings.snapToGrid),
+        step,
+    );
+    selectedNodeIds.value = pasted.nodeIds;
+    selectedAnnotationIds.value = pasted.annotationIds;
+    selectedLinkIds.value = [];
+    selectedViaIndex.value = null;
+    selectedCanvasItem.value = null;
+    commitHistory();
+    const count = pasted.nodeIds.length + pasted.annotationIds.length;
+    showToast(`Pasted ${count} ${count === 1 ? 'item' : 'items'}`);
+}
+
+function onDuplicateSelection(): void {
+    if (!doc.value) return;
+    const clip = copySelection(doc.value, selectedNodeIds.value, selectedAnnotationIds.value);
+    if (!clip) return;
+    const step = doc.value.settings.gridSize || 20;
+    const pasted = pasteSelection(
+        doc.value,
+        clip,
+        step,
+        step,
+        Boolean(doc.value.settings.snapToGrid),
+        step,
+    );
+    clipboard.value = clip;
+    pasteCascadeCount.value = 1;
+    selectedNodeIds.value = pasted.nodeIds;
+    selectedAnnotationIds.value = pasted.annotationIds;
+    selectedLinkIds.value = [];
+    selectedViaIndex.value = null;
+    selectedCanvasItem.value = null;
+    commitHistory();
+    const count = pasted.nodeIds.length + pasted.annotationIds.length;
+    showToast(`Duplicated ${count} ${count === 1 ? 'item' : 'items'}`);
+}
+
+async function onDuplicateMap(): Promise<void> {
+    if (duplicating.value) return;
+    if (dirty.value && !window.confirm('You have unsaved changes. Duplicate the last saved version of this map?')) {
+        return;
+    }
+    duplicating.value = true;
+    errorBanner.value = null;
+    try {
+        const res = await apiJson<{ map: MapDetail; editUrl: string }>(
+            'POST',
+            `/weathermap/api/maps/${props.mapId}/duplicate`,
+            {},
+        );
+        dirty.value = false;
+        window.location.assign(res.editUrl);
+    } catch (e) {
+        errorBanner.value = e instanceof Error ? e.message : 'Failed to duplicate map.';
+    } finally {
+        duplicating.value = false;
+    }
+}
+
+function onKeydown(e: KeyboardEvent): void {
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+    if (
+        scaleModalOpen.value ||
+        assetsModalOpen.value ||
+        importModalOpen.value ||
+        accessModalOpen.value ||
+        conflictDialogRef.value?.open ||
+        (target instanceof Element && Boolean(target.closest('dialog[open]')))
+    ) {
+        return;
+    }
+
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+
+    if (mod && key === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+    } else if (mod && key === 'y') {
         e.preventDefault();
         redo();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    } else if (mod && key === 's') {
         e.preventDefault();
         void saveMap();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    } else if (mod && key === 'c') {
+        if (selectedNodeIds.value.length > 0 || selectedAnnotationIds.value.length > 0) {
+            e.preventDefault();
+            onCopySelection();
+        }
+    } else if (mod && key === 'v') {
+        if (clipboard.value) {
+            e.preventDefault();
+            onPasteSelection();
+        }
+    } else if (mod && key === 'd') {
+        if (selectedNodeIds.value.length > 0 || selectedAnnotationIds.value.length > 0) {
+            e.preventDefault();
+            onDuplicateSelection();
+        }
+    } else if (mod && key === 'a') {
         if (!doc.value) return;
         e.preventDefault();
         tool.value = 'select';
@@ -1226,7 +1423,7 @@ function onKeydown(e: KeyboardEvent): void {
         alignGuides.value = [];
         selectedNodeIds.value = doc.value.nodes.map((n) => n.id);
         selectedAnnotationIds.value = doc.value.annotations.map((a) => a.id);
-        selectedLinkId.value = null;
+        selectedLinkIds.value = [];
         selectedViaIndex.value = null;
         selectedCanvasItem.value = null;
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -1344,7 +1541,11 @@ onBeforeUnmount(() => {
             <button type="button" class="wm-btn" aria-label="Zoom in" @click="zoom = Math.min(3, +(zoom + 0.15).toFixed(2))">+</button>
 
             <button type="button" class="wm-btn" @click="scaleModalOpen = true">Scale &amp; Legend</button>
-            <button type="button" class="wm-btn" @click="importModalOpen = true">Import .conf</button>
+            <button type="button" class="wm-btn" @click="importModalOpen = true">Import</button>
+            <a class="wm-btn" :href="`/weathermap/api/maps/${mapId}/export`" download>Export JSON</a>
+            <button type="button" class="wm-btn" :disabled="duplicating" @click="onDuplicateMap">
+                {{ duplicating ? 'Duplicating...' : 'Duplicate' }}
+            </button>
             <button type="button" class="wm-btn" @click="accessModalOpen = true">Access</button>
             <a class="wm-btn" :href="`/weathermap/maps/${mapId}`">View</a>
             <button type="button" class="wm-btn wm-btn-primary" :disabled="saving" :aria-busy="saving" @click="saveMap">
@@ -1422,6 +1623,7 @@ onBeforeUnmount(() => {
                                 v-for="item in previewLinks"
                                 :key="item.link.id"
                                 :data-link-id="item.link.id"
+                                @mousedown="onLinkMouseDown($event)"
                                 @click="onLinkClick(item.link, $event)"
                                 @dblclick="onLinkDoubleClick(item.link, $event)"
                             >
@@ -1429,16 +1631,16 @@ onBeforeUnmount(() => {
                                     v-if="item.outPoints"
                                     :points="item.outPoints"
                                     :fill="item.outColor"
-                                    :stroke="selectedLinkId === item.link.id || item.isGroupSelected ? '#38bdf8' : item.link.outlineColor"
-                                    :stroke-width="selectedLinkId === item.link.id ? 2.5 : item.isGroupSelected ? 2 : 1"
+                                    :stroke="selectedLinkIds.includes(item.link.id) || item.isGroupSelected ? '#38bdf8' : item.link.outlineColor"
+                                    :stroke-width="selectedLinkIds.includes(item.link.id) ? 2.5 : item.isGroupSelected ? 2 : 1"
                                     style="cursor: pointer"
                                 />
                                 <polygon
                                     v-if="item.inPoints"
                                     :points="item.inPoints"
                                     :fill="item.inColor"
-                                    :stroke="selectedLinkId === item.link.id || item.isGroupSelected ? '#38bdf8' : item.link.outlineColor"
-                                    :stroke-width="selectedLinkId === item.link.id ? 2.5 : item.isGroupSelected ? 2 : 1"
+                                    :stroke="selectedLinkIds.includes(item.link.id) || item.isGroupSelected ? '#38bdf8' : item.link.outlineColor"
+                                    :stroke-width="selectedLinkIds.includes(item.link.id) ? 2.5 : item.isGroupSelected ? 2 : 1"
                                     style="cursor: pointer"
                                 />
 
@@ -1585,8 +1787,8 @@ onBeforeUnmount(() => {
                                         :height="item.badgeLayout.boxH"
                                         rx="4"
                                         :fill="item.link.staticLabelBgColor || '#0f172a'"
-                                        :stroke="selectedLinkId === item.link.id ? '#38bdf8' : item.link.outlineColor"
-                                        :stroke-width="selectedLinkId === item.link.id ? 1.5 : 1"
+                                        :stroke="selectedLinkIds.includes(item.link.id) ? '#38bdf8' : item.link.outlineColor"
+                                        :stroke-width="selectedLinkIds.includes(item.link.id) ? 1.5 : 1"
                                     />
                                     <image
                                         v-if="item.badgeLayout.hasIcon && item.link.vendorIconAssetId"
@@ -1958,6 +2160,8 @@ onBeforeUnmount(() => {
                     :doc="doc"
                     :selected-node="selectedNode"
                     :selected-link="selectedLink"
+                    :selected-link-ids="selectedLinkIds"
+                    :connected-link-ids="connectedLinkIds"
                     :selected-annotation="selectedAnnotation"
                     :selected-canvas-item="selectedCanvasItem"
                     :selected-via-index="selectedViaIndex"
@@ -1972,6 +2176,10 @@ onBeforeUnmount(() => {
                     @apply-route="applyRoutePreset"
                     @add-via-midpoint="addViaMidpoint"
                     @clone-parallel-link="onCloneParallelLink"
+                    @align="onAlignSelection"
+                    @distribute="onDistributeSelection"
+                    @duplicate-selection="onDuplicateSelection"
+                    @bulk-edit-links="onBulkEditLinks"
                     @update:png-enabled="pngEnabled = $event; dirty = true"
                 />
             </template>

@@ -16,23 +16,27 @@ final class DocumentValidator
     {
         $errors = [];
 
-        if (isset($data['canvas']) && is_array($data['canvas'])) {
-            $w = $data['canvas']['width'] ?? 1000;
-            $h = $data['canvas']['height'] ?? 640;
-            if (! is_numeric($w) || (int) $w < 100 || (int) $w > 8000) {
-                $errors[] = 'canvas.width must be between 100 and 8000.';
-            }
-            if (! is_numeric($h) || (int) $h < 100 || (int) $h > 8000) {
-                $errors[] = 'canvas.height must be between 100 and 8000.';
-            }
-            if (isset($data['canvas']['bgColor']) && ! self::isValidColor($data['canvas']['bgColor'])) {
-                $errors[] = 'canvas.bgColor must be a valid hex color (#RGB or #RRGGBB).';
-            }
-            if (isset($data['canvas']['titleColor']) && ! self::isValidColor($data['canvas']['titleColor'])) {
-                $errors[] = 'canvas.titleColor must be a valid hex color (#RGB or #RRGGBB).';
-            }
-            if (isset($data['canvas']['timestampColor']) && ! self::isValidColor($data['canvas']['timestampColor'])) {
-                $errors[] = 'canvas.timestampColor must be a valid hex color (#RGB or #RRGGBB).';
+        if (array_key_exists('canvas', $data)) {
+            if (! is_array($data['canvas']) || ($data['canvas'] !== [] && array_is_list($data['canvas']))) {
+                $errors[] = 'canvas must be an object.';
+            } else {
+                $w = $data['canvas']['width'] ?? 1000;
+                $h = $data['canvas']['height'] ?? 640;
+                if (! is_numeric($w) || (int) $w < 100 || (int) $w > 8000) {
+                    $errors[] = 'canvas.width must be between 100 and 8000.';
+                }
+                if (! is_numeric($h) || (int) $h < 100 || (int) $h > 8000) {
+                    $errors[] = 'canvas.height must be between 100 and 8000.';
+                }
+                if (isset($data['canvas']['bgColor']) && ! self::isValidColor($data['canvas']['bgColor'])) {
+                    $errors[] = 'canvas.bgColor must be a valid hex color (#RGB or #RRGGBB).';
+                }
+                if (isset($data['canvas']['titleColor']) && ! self::isValidColor($data['canvas']['titleColor'])) {
+                    $errors[] = 'canvas.titleColor must be a valid hex color (#RGB or #RRGGBB).';
+                }
+                if (isset($data['canvas']['timestampColor']) && ! self::isValidColor($data['canvas']['timestampColor'])) {
+                    $errors[] = 'canvas.timestampColor must be a valid hex color (#RGB or #RRGGBB).';
+                }
             }
         }
 

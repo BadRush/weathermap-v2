@@ -3,10 +3,14 @@ import { computed, ref, watch } from 'vue';
 import { apiGet } from '../shared/api';
 import { BUILTIN_ICONS, formatBits, isIconNode } from '../shared/geometry';
 import type {
+    AlignMode,
     AnnotationDef,
     AssetKind,
     BuiltinIconName,
+    BulkLinkPatch,
+    BundleStyle,
     DeviceLookupItem,
+    DistributeAxis,
     LinkDef,
     MapDocument,
     NeighborLookupItem,
@@ -20,6 +24,8 @@ const props = withDefaults(
         doc: MapDocument;
         selectedNode: NodeDef | null;
         selectedLink: LinkDef | null;
+        selectedLinkIds?: string[];
+        connectedLinkIds?: string[];
         selectedAnnotation: AnnotationDef | null;
         selectedCanvasItem?: 'title' | 'timestamp' | null;
         selectedViaIndex: number | null;
@@ -29,6 +35,8 @@ const props = withDefaults(
         pngEnabled: boolean;
     }>(),
     {
+        selectedLinkIds: () => [],
+        connectedLinkIds: () => [],
         selectedCanvasItem: null,
         multiNodeCount: 0,
         multiAnnotationCount: 0,
@@ -58,7 +66,78 @@ const emit = defineEmits<{
     (e: 'apply-route', mode: 'L' | 'Z'): void;
     (e: 'add-via-midpoint'): void;
     (e: 'clone-parallel-link'): void;
+    (e: 'align', mode: AlignMode): void;
+    (e: 'distribute', axis: DistributeAxis): void;
+    (e: 'duplicate-selection'): void;
+    (e: 'bulk-edit-links', payload: { linkIds: string[]; patch: BulkLinkPatch }): void;
 }>();
+
+const bulkWidth = ref<string | number>('');
+const bulkBwLabel = ref<'' | 'percent' | 'bits' | 'none'>('');
+const bulkViaStyle = ref<'' | 'curved' | 'angled'>('');
+const bulkArrowStyle = ref<'' | 'classic' | 'compact'>('');
+const bulkBundleStyle = ref<'' | BundleStyle>('');
+const bulkScaleName = ref('');
+const bulkApplyOutline = ref(false);
+const bulkOutlineColor = ref('#0f172a');
+
+function resetBulkLinkForm(): void {
+    bulkWidth.value = '';
+    bulkBwLabel.value = '';
+    bulkViaStyle.value = '';
+    bulkArrowStyle.value = '';
+    bulkBundleStyle.value = '';
+    bulkScaleName.value = '';
+    bulkApplyOutline.value = false;
+    bulkOutlineColor.value = '#0f172a';
+}
+
+watch(
+    () => `${props.selectedLinkIds.join(',')}|${props.connectedLinkIds.join(',')}`,
+    () => {
+        resetBulkLinkForm();
+    },
+);
+
+const availableScaleNames = computed<string[]>(() => {
+    const names = props.doc.scales.map((s) => s.name);
+    if (!names.includes('DEFAULT')) {
+        names.unshift('DEFAULT');
+    }
+    return names;
+});
+
+const hasBulkLinkChanges = computed(
+    () =>
+        String(bulkWidth.value ?? '').trim() !== '' ||
+        bulkBwLabel.value !== '' ||
+        bulkViaStyle.value !== '' ||
+        bulkArrowStyle.value !== '' ||
+        bulkBundleStyle.value !== '' ||
+        bulkScaleName.value !== '' ||
+        bulkApplyOutline.value,
+);
+
+function submitBulkLinkEdit(targetLinkIds: string[]): void {
+    if (targetLinkIds.length === 0 || !hasBulkLinkChanges.value) return;
+    const patch: BulkLinkPatch = {};
+    const trimmedWidth = String(bulkWidth.value ?? '').trim();
+    if (trimmedWidth !== '') {
+        const parsed = Number(trimmedWidth);
+        if (Number.isFinite(parsed)) {
+            patch.width = Math.max(1, Math.min(40, Math.round(parsed)));
+        }
+    }
+    if (bulkBwLabel.value !== '') patch.bwLabel = bulkBwLabel.value;
+    if (bulkViaStyle.value !== '') patch.viaStyle = bulkViaStyle.value;
+    if (bulkArrowStyle.value !== '') patch.arrowStyle = bulkArrowStyle.value;
+    if (bulkBundleStyle.value !== '') patch.bundleStyle = bulkBundleStyle.value;
+    if (bulkScaleName.value !== '') patch.scaleName = bulkScaleName.value;
+    if (bulkApplyOutline.value) patch.outlineColor = bulkOutlineColor.value;
+
+    emit('bulk-edit-links', { linkIds: [...targetLinkIds], patch });
+    resetBulkLinkForm();
+}
 
 function onNodeIconTypeChange(): void {
     if (!props.selectedNode) return;
@@ -304,12 +383,256 @@ function moveVia(idx: number, delta: -1 | 1): void {
 
 <template>
     <aside class="wm-inspector" aria-label="Properties inspector">
-        <!-- Multi-select summary -->
-        <template v-if="multiCount > 1">
+        <!-- Multi-Link Bulk Edit Inspector (Shift+Click 2+ links) -->
+        <template v-if="selectedLinkIds.length > 1">
+            <h3 class="wm-panel-title">{{ selectedLinkIds.length }} Links Selected</h3>
+            <p style="font-size: 12px; color: var(--wm-muted); margin-top: 0">
+                Only changed fields are updated. Leave any control on &ldquo;Keep existing&rdquo; to preserve each link&rsquo;s current value.
+            </p>
+
+            <div class="wm-field" style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)">
+                <div class="wm-row wm-field">
+                    <div>
+                        <label class="wm-label" for="wm-bl-width">Width (px)</label>
+                        <input
+                            id="wm-bl-width"
+                            v-model="bulkWidth"
+                            type="number"
+                            min="1"
+                            max="40"
+                            placeholder="Keep existing"
+                            class="wm-input wm-tabular"
+                        />
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-bl-bwlabel">Bandwidth Label</label>
+                        <select id="wm-bl-bwlabel" v-model="bulkBwLabel" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="percent">Percent (%)</option>
+                            <option value="bits">Bits (K/M/G)</option>
+                            <option value="none">None</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="wm-row wm-field">
+                    <div>
+                        <label class="wm-label" for="wm-bl-via">VIA Style</label>
+                        <select id="wm-bl-via" v-model="bulkViaStyle" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="angled">Angled</option>
+                            <option value="curved">Curved</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-bl-arrow">Arrow Style</label>
+                        <select id="wm-bl-arrow" v-model="bulkArrowStyle" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="classic">Classic</option>
+                            <option value="compact">Compact</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="wm-row wm-field">
+                    <div>
+                        <label class="wm-label" for="wm-bl-bundle">LACP / Bundle</label>
+                        <select id="wm-bl-bundle" v-model="bulkBundleStyle" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="none">None</option>
+                            <option value="ring">Ring Loop</option>
+                            <option value="slash">Slash Ticks</option>
+                            <option value="double">Double-Strand</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-bl-scale">Scale</label>
+                        <select id="wm-bl-scale" v-model="bulkScaleName" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option v-for="sName in availableScaleNames" :key="sName" :value="sName">{{ sName }}</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="wm-field" style="display: flex; align-items: center; gap: 8px">
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; flex: 1">
+                        <input v-model="bulkApplyOutline" type="checkbox" />
+                        Set Outline Color
+                    </label>
+                    <input
+                        id="wm-bl-outline"
+                        v-model="bulkOutlineColor"
+                        type="color"
+                        :disabled="!bulkApplyOutline"
+                        class="wm-input"
+                        style="width: 56px; padding: 2px"
+                    />
+                </div>
+
+                <button
+                    type="button"
+                    data-testid="bulk-links-apply"
+                    class="wm-btn wm-btn-primary"
+                    style="width: 100%"
+                    :disabled="!hasBulkLinkChanges"
+                    @click="submitBulkLinkEdit(selectedLinkIds)"
+                >
+                    Apply to {{ selectedLinkIds.length }} Links
+                </button>
+            </div>
+
+            <button type="button" class="wm-btn wm-btn-danger" style="width: 100%" @click="emit('delete-selected')">
+                Delete Selected Links
+            </button>
+        </template>
+
+        <!-- Multi-select summary (Nodes & Labels) -->
+        <template v-else-if="multiCount > 1">
             <h3 class="wm-panel-title">{{ multiSelectionSummary }}</h3>
-            <p style="font-size: 13px; color: var(--wm-muted)">
+            <p style="font-size: 12px; color: var(--wm-muted); margin-top: 0">
                 Drag any selected node or label on the canvas to move nodes, routed cables (VIA), and labels together.
             </p>
+
+            <!-- Align & Distribute Controls -->
+            <div class="wm-field" style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)">
+                <span class="wm-label" style="color: var(--wm-primary); margin-bottom: 6px">Align &amp; Distribute</span>
+                <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 6px">
+                    <button type="button" class="wm-btn" data-align="left" style="padding: 4px 6px; font-size: 11px" @click="emit('align', 'left')">Left</button>
+                    <button type="button" class="wm-btn" data-align="center-x" style="padding: 4px 6px; font-size: 11px" @click="emit('align', 'center-x')">Center H</button>
+                    <button type="button" class="wm-btn" data-align="right" style="padding: 4px 6px; font-size: 11px" @click="emit('align', 'right')">Right</button>
+                    <button type="button" class="wm-btn" data-align="top" style="padding: 4px 6px; font-size: 11px" @click="emit('align', 'top')">Top</button>
+                    <button type="button" class="wm-btn" data-align="middle-y" style="padding: 4px 6px; font-size: 11px" @click="emit('align', 'middle-y')">Middle V</button>
+                    <button type="button" class="wm-btn" data-align="bottom" style="padding: 4px 6px; font-size: 11px" @click="emit('align', 'bottom')">Bottom</button>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin-bottom: 6px">
+                    <button
+                        type="button"
+                        class="wm-btn"
+                        data-distribute="horizontal"
+                        :disabled="multiCount < 3"
+                        style="padding: 4px 6px; font-size: 11px"
+                        @click="emit('distribute', 'horizontal')"
+                    >
+                        Distribute H
+                    </button>
+                    <button
+                        type="button"
+                        class="wm-btn"
+                        data-distribute="vertical"
+                        :disabled="multiCount < 3"
+                        style="padding: 4px 6px; font-size: 11px"
+                        @click="emit('distribute', 'vertical')"
+                    >
+                        Distribute V
+                    </button>
+                </div>
+                <button
+                    type="button"
+                    data-testid="duplicate-selection-btn"
+                    class="wm-btn"
+                    style="width: 100%; font-size: 12px"
+                    @click="emit('duplicate-selection')"
+                >
+                    Duplicate Selected (Ctrl+D)
+                </button>
+            </div>
+
+            <!-- Bulk Edit Connected Links (internal links between selected nodes) -->
+            <div
+                v-if="connectedLinkIds.length > 0"
+                data-testid="connected-links-bulk-card"
+                class="wm-field"
+                style="padding: 8px; border: 1px solid var(--wm-border); border-radius: 6px; background: rgba(15,23,42,0.5)"
+            >
+                <span class="wm-label" style="color: var(--wm-primary); margin-bottom: 6px">
+                    Bulk Edit Connected Links ({{ connectedLinkIds.length }})
+                </span>
+                <div class="wm-row wm-field">
+                    <div>
+                        <label class="wm-label" for="wm-bl-width">Width (px)</label>
+                        <input
+                            id="wm-bl-width"
+                            v-model="bulkWidth"
+                            type="number"
+                            min="1"
+                            max="40"
+                            placeholder="Keep existing"
+                            class="wm-input wm-tabular"
+                        />
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-bl-bwlabel">Bandwidth Label</label>
+                        <select id="wm-bl-bwlabel" v-model="bulkBwLabel" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="percent">Percent (%)</option>
+                            <option value="bits">Bits (K/M/G)</option>
+                            <option value="none">None</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="wm-row wm-field">
+                    <div>
+                        <label class="wm-label" for="wm-bl-via">VIA Style</label>
+                        <select id="wm-bl-via" v-model="bulkViaStyle" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="angled">Angled</option>
+                            <option value="curved">Curved</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-bl-arrow">Arrow Style</label>
+                        <select id="wm-bl-arrow" v-model="bulkArrowStyle" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="classic">Classic</option>
+                            <option value="compact">Compact</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="wm-row wm-field">
+                    <div>
+                        <label class="wm-label" for="wm-bl-bundle">LACP / Bundle</label>
+                        <select id="wm-bl-bundle" v-model="bulkBundleStyle" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option value="none">None</option>
+                            <option value="ring">Ring Loop</option>
+                            <option value="slash">Slash Ticks</option>
+                            <option value="double">Double-Strand</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="wm-label" for="wm-bl-scale">Scale</label>
+                        <select id="wm-bl-scale" v-model="bulkScaleName" class="wm-select">
+                            <option value="">Keep existing</option>
+                            <option v-for="sName in availableScaleNames" :key="sName" :value="sName">{{ sName }}</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="wm-field" style="display: flex; align-items: center; gap: 8px">
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; flex: 1">
+                        <input v-model="bulkApplyOutline" type="checkbox" />
+                        Set Outline Color
+                    </label>
+                    <input
+                        id="wm-bl-outline"
+                        v-model="bulkOutlineColor"
+                        type="color"
+                        :disabled="!bulkApplyOutline"
+                        class="wm-input"
+                        style="width: 56px; padding: 2px"
+                    />
+                </div>
+                <button
+                    type="button"
+                    data-testid="bulk-links-apply"
+                    class="wm-btn wm-btn-primary"
+                    style="width: 100%"
+                    :disabled="!hasBulkLinkChanges"
+                    @click="submitBulkLinkEdit(connectedLinkIds)"
+                >
+                    Apply to {{ connectedLinkIds.length }} Connected {{ connectedLinkIds.length === 1 ? 'Link' : 'Links' }}
+                </button>
+            </div>
+
             <button type="button" class="wm-btn wm-btn-danger" style="width: 100%" @click="emit('delete-selected')">
                 Delete Selected Items
             </button>
