@@ -6,6 +6,9 @@
                 <a href="{{ route('weathermap.kiosk') }}" class="btn btn-default" style="padding: 8px 14px; border: 1px solid #334155; border-radius: 6px; text-decoration: none;">
                     {{ __('weathermap::weathermap.kiosk_mode') }}
                 </a>
+                <button type="button" id="wm-kiosk-playlist-btn" class="btn btn-default" style="padding: 8px 14px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; cursor: pointer;">
+                    {{ __('weathermap::weathermap.kiosk_playlist') }}
+                </button>
             @endif
             @if(!empty($canEdit))
                 <button type="button" id="wm-create-btn" class="btn btn-primary" style="padding: 8px 14px; border-radius: 6px; border: 0; background: #38bdf8; color: #082f49; font-weight: 700; cursor: pointer;">
@@ -78,6 +81,206 @@
         </div>
     @endif
 </div>
+
+@if(!empty($maps) && count($maps) > 0)
+@php
+    $kioskMapItems = [];
+    foreach ($maps as $km) {
+        $kioskMapItems[] = ['id' => $km->id, 'name' => $km->name];
+    }
+@endphp
+<script type="application/json" id="wm-kiosk-maps-data">@json($kioskMapItems)</script>
+<dialog id="wm-kiosk-playlist-dialog" style="padding: 20px; border-radius: 10px; border: 1px solid #334155; background: #111827; color: #f1f5f9; max-width: 540px; width: 92vw;">
+    <h3 style="margin-top: 0; margin-bottom: 8px;">{{ __('weathermap::weathermap.kiosk_playlist') }}</h3>
+    <p style="margin: 0 0 12px; font-size: 12px; color: #94a3b8;">
+        Select and order maps for a wall-display TV rotation, then copy the bookmark URL or launch Kiosk directly.
+    </p>
+    <div id="wm-kp-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; margin-bottom: 12px;"></div>
+    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+        <label for="wm-kp-rotate" style="font-size: 12px; color: #cbd5e1; white-space: nowrap;">Rotate every (sec):</label>
+        <input id="wm-kp-rotate" type="number" min="5" max="600" value="30" style="width: 90px; padding: 6px 8px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f1f5f9;">
+        <span style="font-size: 11px; color: #94a3b8;">(5 &ndash; 600s)</span>
+    </div>
+    <div style="margin-bottom: 12px;">
+        <label for="wm-kp-url" style="display: block; font-size: 12px; margin-bottom: 4px; color: #cbd5e1;">Bookmarkable Kiosk URL</label>
+        <div style="display: flex; gap: 6px;">
+            <input id="wm-kp-url" type="text" readonly style="flex: 1; padding: 7px 8px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #7dd3fc; font-family: monospace; font-size: 12px;">
+            <button type="button" id="wm-kp-copy" style="padding: 7px 12px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; cursor: pointer; font-size: 12px;">Copy URL</button>
+        </div>
+    </div>
+    <div id="wm-kp-error" style="color: #fca5a5; font-size: 12px; margin-bottom: 8px;"></div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" id="wm-kp-cancel" style="padding: 8px 14px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; cursor: pointer;">Cancel</button>
+        <button type="button" id="wm-kp-launch" style="padding: 8px 14px; border-radius: 6px; border: 0; background: #38bdf8; color: #082f49; font-weight: 700; cursor: pointer;">Launch Kiosk</button>
+    </div>
+</dialog>
+
+<script>
+(() => {
+    const btn = document.getElementById('wm-kiosk-playlist-btn');
+    const dlg = document.getElementById('wm-kiosk-playlist-dialog');
+    const dataEl = document.getElementById('wm-kiosk-maps-data');
+    const listEl = document.getElementById('wm-kp-list');
+    const rotateEl = document.getElementById('wm-kp-rotate');
+    const urlEl = document.getElementById('wm-kp-url');
+    const copyBtn = document.getElementById('wm-kp-copy');
+    const cancelBtn = document.getElementById('wm-kp-cancel');
+    const launchBtn = document.getElementById('wm-kp-launch');
+    const errEl = document.getElementById('wm-kp-error');
+    if (!btn || !dlg || !dataEl || !listEl || !rotateEl || !urlEl) return;
+
+    let items = [];
+    try {
+        const parsed = JSON.parse(dataEl.textContent || '[]');
+        if (Array.isArray(parsed)) {
+            items = parsed.map((m) => ({ id: Number(m.id), name: String(m.name || ''), selected: true }));
+        }
+    } catch {
+        items = [];
+    }
+
+    function buildRelativeUrl() {
+        const selected = items.filter((m) => m.selected).map((m) => m.id);
+        const rawRot = Number(rotateEl.value);
+        const rot = Number.isFinite(rawRot) ? Math.max(5, Math.min(600, Math.round(rawRot))) : 30;
+        if (selected.length === 0) return '';
+        return `/weathermap/kiosk?maps=${selected.join(',')}&rotate=${rot}`;
+    }
+
+    function refreshPreview() {
+        const rel = buildRelativeUrl();
+        urlEl.value = rel ? `${window.location.origin}${rel}` : '';
+        if (errEl) errEl.textContent = rel ? '' : 'Select at least one map for the playlist.';
+        if (launchBtn) launchBtn.disabled = !rel;
+        if (copyBtn) copyBtn.disabled = !rel;
+    }
+
+    function renderList() {
+        listEl.replaceChildren();
+        items.forEach((item, idx) => {
+            const row = document.createElement('div');
+            row.style.display = 'flex';
+            row.style.alignItems = 'center';
+            row.style.gap = '8px';
+            row.style.padding = '6px 8px';
+            row.style.borderRadius = '6px';
+            row.style.border = '1px solid #334155';
+            row.style.background = '#0f172a';
+
+            const label = document.createElement('label');
+            label.style.display = 'flex';
+            label.style.alignItems = 'center';
+            label.style.gap = '8px';
+            label.style.flex = '1';
+            label.style.cursor = 'pointer';
+            label.style.fontSize = '13px';
+
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = item.selected;
+            cb.addEventListener('change', () => {
+                item.selected = cb.checked;
+                refreshPreview();
+            });
+
+            const span = document.createElement('span');
+            span.textContent = item.name;
+
+            label.appendChild(cb);
+            label.appendChild(span);
+            row.appendChild(label);
+
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.textContent = '↑';
+            upBtn.disabled = idx === 0;
+            upBtn.style.cssText = 'padding: 2px 7px; border-radius: 4px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; cursor: pointer;';
+            upBtn.addEventListener('click', () => {
+                if (idx <= 0) return;
+                const tmp = items[idx - 1];
+                items[idx - 1] = items[idx];
+                items[idx] = tmp;
+                renderList();
+            });
+
+            const downBtn = document.createElement('button');
+            downBtn.type = 'button';
+            downBtn.textContent = '↓';
+            downBtn.disabled = idx === items.length - 1;
+            downBtn.style.cssText = 'padding: 2px 7px; border-radius: 4px; border: 1px solid #334155; background: #1e293b; color: #f1f5f9; cursor: pointer;';
+            downBtn.addEventListener('click', () => {
+                if (idx >= items.length - 1) return;
+                const tmp = items[idx + 1];
+                items[idx + 1] = items[idx];
+                items[idx] = tmp;
+                renderList();
+            });
+
+            row.appendChild(upBtn);
+            row.appendChild(downBtn);
+            listEl.appendChild(row);
+        });
+        refreshPreview();
+    }
+
+    btn.addEventListener('click', () => {
+        renderList();
+        if (typeof dlg.showModal === 'function') dlg.showModal();
+        else dlg.setAttribute('open', '');
+    });
+
+    rotateEl.addEventListener('input', refreshPreview);
+    if (cancelBtn) cancelBtn.addEventListener('click', () => {
+        if (typeof dlg.close === 'function') dlg.close();
+        else dlg.removeAttribute('open');
+    });
+
+    if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+            const text = urlEl.value;
+            if (!text) return;
+            let copied = false;
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    copied = true;
+                } catch {}
+            }
+            if (!copied) {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                dlg.appendChild(ta);
+                ta.focus();
+                ta.select();
+                try {
+                    copied = document.execCommand('copy');
+                } catch {}
+                dlg.removeChild(ta);
+            }
+            if (copied) {
+                const prev = copyBtn.textContent;
+                copyBtn.textContent = 'Copied!';
+                window.setTimeout(() => { copyBtn.textContent = prev || 'Copy URL'; }, 1800);
+            } else {
+                urlEl.focus();
+                urlEl.select();
+                copyBtn.textContent = 'Press Ctrl+C';
+                window.setTimeout(() => { copyBtn.textContent = 'Copy URL'; }, 2200);
+            }
+        });
+    }
+
+    if (launchBtn) {
+        launchBtn.addEventListener('click', () => {
+            const rel = buildRelativeUrl();
+            if (rel) window.location.assign(rel);
+        });
+    }
+})();
+</script>
+@endif
 
 @if(!empty($canEdit))
 <dialog id="wm-quick-import-dialog" style="padding: 20px; border-radius: 10px; border: 1px solid #334155; background: #111827; color: #f1f5f9; max-width: 560px; width: 92vw;">

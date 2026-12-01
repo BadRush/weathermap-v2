@@ -467,3 +467,15 @@ export interface JsonImportResult {
     };
     warnings: string[];
 }
+
+export interface MapSummary {
+    id: number;
+    name: string;
+    slug: string;
+}
+
+export interface KioskMapItem {
+    id: number;
+    name: string;
+    slug: string;
+}

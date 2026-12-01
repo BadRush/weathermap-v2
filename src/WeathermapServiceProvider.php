@@ -15,6 +15,7 @@ use BadRush\Weathermap\Data\PortRepositoryInterface;
 use BadRush\Weathermap\Data\RrdSource;
 use BadRush\Weathermap\Data\StaticSource;
 use BadRush\Weathermap\Data\TargetResolver;
+use BadRush\Weathermap\Hooks\DeviceOverview;
 use BadRush\Weathermap\Hooks\MenuEntry;
 use BadRush\Weathermap\Hooks\Settings;
 use BadRush\Weathermap\Hooks\SinglePage;
@@ -29,6 +30,7 @@ use BadRush\Weathermap\Support\LibreNmsBridge;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
+use LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\Hooks\SinglePageHook;
@@ -83,6 +85,7 @@ class WeathermapServiceProvider extends ServiceProvider
             $pluginManager->publishHook($pluginName, MenuEntryHook::class, MenuEntry::class);
             $pluginManager->publishHook($pluginName, SinglePageHook::class, SinglePage::class);
             $pluginManager->publishHook($pluginName, SettingsHook::class, Settings::class);
+            $pluginManager->publishHook($pluginName, DeviceOverviewHook::class, DeviceOverview::class);
 
             if (! $pluginManager->pluginEnabled($pluginName)) {
                 return;

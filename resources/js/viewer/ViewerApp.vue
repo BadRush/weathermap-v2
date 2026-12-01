@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import SceneSvg from '../components/SceneSvg.vue';
 import { apiGet } from '../shared/api';
 import { computeFitZoom } from '../shared/layout';
+import { copyText, parseSubmapId } from '../shared/utils';
 import type { Scene, SceneLink, SceneNode } from '../shared/types';
 
 const props = defineProps<{
@@ -23,6 +24,64 @@ const stageSize = ref<{ width: number; height: number }>({ width: 0, height: 0 }
 
 const hoveredLink = ref<{ link: SceneLink; x: number; y: number } | null>(null);
 const hoveredNode = ref<{ node: SceneNode; x: number; y: number } | null>(null);
+
+const embedDialogRef = ref<HTMLDialogElement | null>(null);
+const embedOpen = ref(false);
+const embedCopyState = ref<Record<string, string>>({});
+const copyTimers = new Map<string, number>();
+
+const embedImageUrl = computed(() => `${window.location.origin}/weathermap/maps/${props.mapId}.png`);
+const embedTargetUrl = computed(() => `${window.location.origin}/weathermap/maps/${props.mapId}`);
+
+function openEmbedModal(): void {
+    hoveredLink.value = null;
+    hoveredNode.value = null;
+    embedCopyState.value = {};
+    embedOpen.value = true;
+    const dlg = embedDialogRef.value;
+    if (dlg) {
+        if (typeof dlg.showModal === 'function') {
+            if (!dlg.open) dlg.showModal();
+        } else {
+            dlg.setAttribute('open', '');
+        }
+    }
+}
+
+function closeEmbedModal(): void {
+    embedOpen.value = false;
+    const dlg = embedDialogRef.value;
+    if (dlg) {
+        if (typeof dlg.close === 'function' && dlg.open) {
+            dlg.close();
+        } else {
+            dlg.removeAttribute('open');
+        }
+    }
+}
+
+async function copyEmbedField(key: string, value: string, inputId: string): Promise<void> {
+    const ok = await copyText(value, embedDialogRef.value);
+    const existing = copyTimers.get(key);
+    if (existing !== undefined) window.clearTimeout(existing);
+
+    if (ok) {
+        embedCopyState.value = { ...embedCopyState.value, [key]: 'Copied!' };
+    } else {
+        const inputEl = embedDialogRef.value?.querySelector<HTMLInputElement>(`#${inputId}`);
+        inputEl?.focus();
+        inputEl?.select();
+        embedCopyState.value = { ...embedCopyState.value, [key]: 'Press Ctrl+C' };
+    }
+
+    const handle = window.setTimeout(() => {
+        const next = { ...embedCopyState.value };
+        delete next[key];
+        embedCopyState.value = next;
+        copyTimers.delete(key);
+    }, 1800);
+    copyTimers.set(key, handle);
+}
 
 let tickHandle: number | null = null;
 let resizeObserver: ResizeObserver | null = null;
@@ -151,6 +210,8 @@ onBeforeUnmount(() => {
     if (tickHandle !== null) {
         window.clearInterval(tickHandle);
     }
+    copyTimers.forEach((handle) => window.clearTimeout(handle));
+    copyTimers.clear();
 });
 </script>
 
@@ -185,6 +246,15 @@ onBeforeUnmount(() => {
             <button type="button" class="wm-btn" aria-label="Zoom in" @click="adjustZoom(0.15)">+</button>
             <button type="button" class="wm-btn" :disabled="loading" @click="fetchScene">Refresh</button>
             <a class="wm-btn" :href="`/weathermap/maps/${mapId}.png`" target="_blank" rel="noopener">PNG</a>
+            <button
+                type="button"
+                data-testid="viewer-embed-btn"
+                class="wm-btn"
+                title="Copy URLs for LibreNMS Dashboard External Images widget"
+                @click="openEmbedModal"
+            >
+                Embed
+            </button>
             <a class="wm-btn" :href="`/weathermap/kiosk?maps=${mapId}`">Kiosk</a>
             <a v-if="canEdit" class="wm-btn wm-btn-primary" :href="`/weathermap/maps/${mapId}/edit`">Edit Map</a>
         </header>
@@ -355,9 +425,76 @@ onBeforeUnmount(() => {
                 Load: <strong>{{ hoveredNode.node.percent }}%</strong>
             </div>
             <div v-if="hoveredNode.node.infoUrl" style="color: var(--wm-primary); margin-top: 6px">
-                Click to inspect
+                {{ parseSubmapId(hoveredNode.node.infoUrl) ? 'Click to open submap →' : 'Click to inspect' }}
             </div>
         </div>
+
+        <!-- LibreNMS Dashboard External Images Embed Helper -->
+        <dialog
+            ref="embedDialogRef"
+            class="wm-dialog"
+            aria-labelledby="wm-embed-title"
+            @close="embedOpen = false"
+            @cancel.prevent="closeEmbedModal"
+        >
+            <div class="wm-dialog-header">
+                <h3 id="wm-embed-title" style="margin: 0; font-size: 16px">Embed on LibreNMS Dashboard</h3>
+                <button type="button" class="wm-btn" aria-label="Close" @click="closeEmbedModal">&times;</button>
+            </div>
+            <div class="wm-dialog-body">
+                <p style="margin: 0 0 12px; font-size: 12px; color: var(--wm-muted)">
+                    In LibreNMS, open your Dashboard &rarr; <strong>Add Widgets</strong> &rarr; <strong>External Images</strong>, then paste these fields:
+                </p>
+                <div class="wm-field">
+                    <label class="wm-label" for="wm-embed-widget-title">Widget Title</label>
+                    <div style="display: flex; gap: 6px">
+                        <input id="wm-embed-widget-title" :value="mapName" readonly class="wm-input" />
+                        <button
+                            type="button"
+                            data-testid="embed-copy-title"
+                            class="wm-btn"
+                            @click="copyEmbedField('title', mapName, 'wm-embed-widget-title')"
+                        >
+                            {{ embedCopyState.title || 'Copy' }}
+                        </button>
+                    </div>
+                </div>
+                <div class="wm-field">
+                    <label class="wm-label" for="wm-embed-image-url">Image URL (Live / Scheduled PNG)</label>
+                    <div style="display: flex; gap: 6px">
+                        <input id="wm-embed-image-url" :value="embedImageUrl" readonly class="wm-input" style="font-family: ui-monospace, monospace; font-size: 12px" />
+                        <button
+                            type="button"
+                            data-testid="embed-copy-image"
+                            class="wm-btn"
+                            @click="copyEmbedField('image', embedImageUrl, 'wm-embed-image-url')"
+                        >
+                            {{ embedCopyState.image || 'Copy' }}
+                        </button>
+                    </div>
+                </div>
+                <div class="wm-field">
+                    <label class="wm-label" for="wm-embed-target-url">Target URL (Opens Interactive Viewer)</label>
+                    <div style="display: flex; gap: 6px">
+                        <input id="wm-embed-target-url" :value="embedTargetUrl" readonly class="wm-input" style="font-family: ui-monospace, monospace; font-size: 12px" />
+                        <button
+                            type="button"
+                            data-testid="embed-copy-target"
+                            class="wm-btn"
+                            @click="copyEmbedField('target', embedTargetUrl, 'wm-embed-target-url')"
+                        >
+                            {{ embedCopyState.target || 'Copy' }}
+                        </button>
+                    </div>
+                </div>
+                <p style="margin: 6px 0 0; font-size: 11px; color: var(--wm-muted)">
+                    Tip: Uses your authenticated LibreNMS session (same origin). PNGs refresh automatically every 5 minutes via scheduler (or on demand).
+                </p>
+            </div>
+            <div class="wm-dialog-footer">
+                <button type="button" class="wm-btn wm-btn-primary" @click="closeEmbedModal">Done</button>
+            </div>
+        </dialog>
     </div>
 </template>
 

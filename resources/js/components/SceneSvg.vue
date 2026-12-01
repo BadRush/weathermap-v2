@@ -3,6 +3,7 @@ import { computed, type CSSProperties } from 'vue';
 import type { Scene, SceneAnnotation, SceneLink, SceneNode } from '../shared/types';
 import { nodeLabelPillDimensions, polygonToSvgPoints } from '../shared/geometry';
 import { layoutAnnotation, layoutStaticBadge } from '../shared/layout';
+import { isSafeNavigateUrl, parseSubmapId } from '../shared/utils';
 
 const props = defineProps<{
     scene: Scene;
@@ -87,8 +88,9 @@ const legendBox = computed(() => {
 
 function openUrl(url: string | null): void {
     if (!url) return;
-    if (url.startsWith('/') || url.startsWith('http://') || url.startsWith('https://')) {
-        window.location.assign(url);
+    const trimmed = url.trim();
+    if (isSafeNavigateUrl(trimmed)) {
+        window.location.assign(trimmed);
     }
 }
 
@@ -562,6 +564,9 @@ function onAnnotationClick(ann: SceneAnnotation): void {
             :style="{ cursor: item.ann.infoUrl ? 'pointer' : 'default' }"
             @click="onAnnotationClick(item.ann)"
         >
+            <title v-if="item.ann.infoUrl">
+                {{ parseSubmapId(item.ann.infoUrl) ? 'Open submap' : 'Open link' }}
+            </title>
             <rect
                 v-if="item.ann.style === 'card'"
                 x="0"

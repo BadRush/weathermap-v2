@@ -531,4 +531,125 @@ describe('SceneSvg Sizing & Static Label Rendering', () => {
         app.unmount();
         container.remove();
     });
+
+    it('shows submap drill-down tooltip hint, blocks protocol-relative // URLs, and offers 1-click Dashboard External Images embed modal', async () => {
+        const scene = makeSampleScene();
+        scene.nodes.push(
+            {
+                id: 'pop-sby',
+                label: 'POP Surabaya',
+                x: 200,
+                y: 200,
+                iconType: 'builtin',
+                iconAssetId: null,
+                iconAssetUrl: '/weathermap/assets/icons/cloud.png',
+                builtinIcon: 'cloud',
+                deviceOsIcon: null,
+                iconWidth: 48,
+                iconHeight: 48,
+                autoWidth: true,
+                deviceId: null,
+                labelPos: { x: 200, y: 236 },
+                labelFontSize: 11,
+                labelColor: '#f8fafc',
+                showLabelPill: true,
+                labelBgColor: '#0f172a',
+                labelBorderColor: '#38bdf8',
+                bgColor: '#1e293b',
+                outlineColor: '#64748b',
+                zOrder: 600,
+                infoUrl: '/weathermap/maps/7',
+                value: null,
+                percent: null,
+                isDown: false,
+                isStale: false,
+            },
+            {
+                id: 'evil-node',
+                label: 'Evil Node',
+                x: 400,
+                y: 200,
+                iconType: 'shape:box',
+                iconAssetId: null,
+                iconAssetUrl: null,
+                builtinIcon: null,
+                deviceOsIcon: null,
+                iconWidth: 80,
+                iconHeight: 36,
+                autoWidth: true,
+                deviceId: null,
+                labelPos: { x: 400, y: 200 },
+                labelFontSize: 11,
+                labelColor: '#f8fafc',
+                showLabelPill: false,
+                bgColor: '#1e293b',
+                outlineColor: '#64748b',
+                zOrder: 600,
+                infoUrl: '//evil.example/phish',
+                value: null,
+                percent: null,
+                isDown: false,
+                isStale: false,
+            },
+        );
+
+        const assignSpy = vi.fn();
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...window.location, origin: 'https://nms.local', assign: assignSpy },
+        });
+        const writeTextSpy = vi.fn(async () => undefined);
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: writeTextSpy },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response(JSON.stringify({ scene }), { status: 200, headers: { 'Content-Type': 'application/json' } })),
+        );
+
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const app = createApp({
+            render: () => h(ViewerApp, { mapId: 4, mapName: 'National Backbone', canEdit: false }),
+        });
+        app.mount(container);
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        await nextTick();
+
+        // 1. Submap node tooltip displays drill-down prompt
+        const popGroup = container.querySelector<SVGGElement>('g[data-scene-node-id="pop-sby"]')!;
+        popGroup.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 200, clientY: 200 }));
+        await nextTick();
+        expect(container.querySelector('.wm-tooltip')?.textContent).toContain('Click to open submap');
+
+        // 2. Clicking protocol-relative //evil.example/phish must NOT navigate
+        const evilGroup = container.querySelector<SVGGElement>('g[data-scene-node-id="evil-node"]')!;
+        evilGroup.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(assignSpy).not.toHaveBeenCalled();
+
+        // 3. Clicking Embed button clears active tooltip, opens External Images widget modal, and copies Image URL
+        const embedBtn = container.querySelector<HTMLButtonElement>('[data-testid="viewer-embed-btn"]');
+        expect(embedBtn).not.toBeNull();
+        embedBtn!.click();
+        await nextTick();
+        expect(container.querySelector('.wm-tooltip')).toBeNull();
+
+        const imgUrlInput = container.querySelector<HTMLInputElement>('#wm-embed-image-url');
+        const targetUrlInput = container.querySelector<HTMLInputElement>('#wm-embed-target-url');
+        expect(imgUrlInput?.value).toBe('https://nms.local/weathermap/maps/4.png');
+        expect(targetUrlInput?.value).toBe('https://nms.local/weathermap/maps/4');
+
+        const copyImgBtn = container.querySelector<HTMLButtonElement>('[data-testid="embed-copy-image"]')!;
+        copyImgBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+        await nextTick();
+        expect(writeTextSpy).toHaveBeenCalledWith('https://nms.local/weathermap/maps/4.png');
+        expect(copyImgBtn.textContent).toContain('Copied');
+
+        app.unmount();
+        container.remove();
+    });
 });

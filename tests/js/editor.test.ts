@@ -416,6 +416,18 @@ async function mountEditor(
                     { status: 200, headers: { 'Content-Type': 'application/json' } },
                 );
             }
+            if (typeof url === 'string' && url === '/weathermap/api/maps' && (!init?.method || init.method === 'GET')) {
+                return new Response(
+                    JSON.stringify({
+                        maps: [
+                            { id: 1, name: 'Test Map', slug: 'test-map' },
+                            { id: 2, name: 'POP Surabaya', slug: 'pop-surabaya' },
+                            { id: 3, name: 'DC Jakarta', slug: 'dc-jakarta' },
+                        ],
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } },
+                );
+            }
             if (init?.method === 'PUT' && typeof init.body === 'string') {
                 const body = JSON.parse(init.body) as { document: MapDocument };
                 savedPayloads.push(body);
@@ -1308,5 +1320,60 @@ describe('EditorApp link defaults, Ctrl+A group move, and interactive title/time
 
         modalApp.unmount();
         modalHost.remove();
+    });
+
+    it('provides Submap Drill-Down pickers on nodes and annotations with synthetic fallback for unavailable map IDs', async () => {
+        const doc = makeRichDocument();
+        doc.nodes[1]!.infoUrl = '/weathermap/maps/999';
+        const { container, savedPayloads, unmount } = await mountEditor(doc);
+
+        // Select n1 -> #wm-n-submap excludes current map #1, lists POP Surabaya (#2)
+        container.querySelector<SVGGElement>('g[data-node-id="n1"]')!.dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }),
+        );
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await nextTick();
+
+        const nodeSubmap = container.querySelector<HTMLSelectElement>('#wm-n-submap');
+        expect(nodeSubmap).not.toBeNull();
+        const optionVals = Array.from(nodeSubmap!.options).map((o) => o.value);
+        expect(optionVals).toContain('2');
+        expect(optionVals).not.toContain('1');
+
+        nodeSubmap!.value = '2';
+        nodeSubmap!.dispatchEvent(new Event('change'));
+        await nextTick();
+        expect(container.querySelector<HTMLInputElement>('#wm-n-url')?.value).toBe('/weathermap/maps/2');
+
+        // Select n2 (infoUrl = '/weathermap/maps/999') -> synthetic fallback option keeps value visible
+        container.querySelector<SVGGElement>('g[data-node-id="n2"]')!.dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 400, clientY: 100 }),
+        );
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await nextTick();
+        const n2Submap = container.querySelector<HTMLSelectElement>('#wm-n-submap')!;
+        expect(n2Submap.value).toBe('999');
+        expect(n2Submap.selectedOptions[0]?.textContent).toContain('#999');
+
+        // Select annotation a1 -> #wm-a-submap sets infoUrl = '/weathermap/maps/3'
+        container.querySelector<SVGGElement>('g[data-annotation-id="a1"]')!.dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 120, clientY: 240 }),
+        );
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        await nextTick();
+        const annSubmap = container.querySelector<HTMLSelectElement>('#wm-a-submap');
+        expect(annSubmap).not.toBeNull();
+        annSubmap!.value = '3';
+        annSubmap!.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save')!;
+        saveBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+
+        expect(savedPayloads[0]!.document.nodes[0]!.infoUrl).toBe('/weathermap/maps/2');
+        expect(savedPayloads[0]!.document.annotations[0]!.infoUrl).toBe('/weathermap/maps/3');
+
+        unmount();
     });
 });

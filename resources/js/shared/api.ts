@@ -16,10 +16,14 @@ export class ApiError extends Error {
 async function parseResponse<T>(res: Response): Promise<T> {
     const text = await res.text();
     let data: Record<string, unknown> = {};
-    if (text !== '') {
+    if (text.trim() !== '') {
         try {
-            data = JSON.parse(text) as Record<string, unknown>;
+            const parsed: unknown = JSON.parse(text);
+            data = parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { message: text };
         } catch {
+            if (res.ok) {
+                throw new ApiError(res.status, 'Unexpected non-JSON response from server.');
+            }
             data = { message: text };
         }
     }
@@ -30,10 +34,11 @@ async function parseResponse<T>(res: Response): Promise<T> {
     return data as T;
 }
 
-export async function apiGet<T>(url: string): Promise<T> {
+export async function apiGet<T>(url: string, options?: { signal?: AbortSignal }): Promise<T> {
     const res = await fetch(url, {
         credentials: 'same-origin',
         headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        signal: options?.signal,
     });
     return parseResponse<T>(res);
 }

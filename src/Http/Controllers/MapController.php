@@ -81,38 +81,40 @@ final class MapController extends Controller
     public function kiosk(Request $request): View
     {
         $user = $this->requireUser($request);
-        $rawIds = $request->string('maps')->toString();
-        $requestedIds = array_values(array_filter(
+        $rawIds = trim($request->string('maps')->toString());
+        $requestedIds = array_values(array_unique(array_filter(
             array_map('intval', explode(',', $rawIds)),
             static fn (int $id): bool => $id > 0,
-        ));
-
-        $query = WeathermapMap::query()->orderBy('name');
-        if ($requestedIds !== []) {
-            $query->whereIn('id', $requestedIds);
-        }
+        )));
 
         /** @var Collection<int, WeathermapMap> $all */
-        $all = $query->get();
-        $maps = $all
+        $all = WeathermapMap::query()->orderBy('name')->get();
+        $visible = $all
             ->filter(fn (WeathermapMap $map): bool => $this->policy->view($user, $map))
             ->values();
 
-        // Preserve explicit order when `?maps=3,1,2` is supplied
-        if ($requestedIds !== []) {
+        if ($rawIds === '') {
+            $active = $visible;
+        } else {
             $order = array_flip($requestedIds);
-            $maps = $maps->sortBy(static fn (WeathermapMap $m): int => $order[$m->id] ?? PHP_INT_MAX)->values();
+            $active = $visible
+                ->filter(static fn (WeathermapMap $m): bool => isset($order[$m->id]))
+                ->sortBy(static fn (WeathermapMap $m): int => $order[$m->id] ?? PHP_INT_MAX)
+                ->values();
         }
+
+        $serialize = static fn (WeathermapMap $m): array => [
+            'id' => $m->id,
+            'name' => $m->name,
+            'slug' => $m->slug,
+        ];
 
         $rotateSeconds = max(5, min(600, $request->integer('rotate', 30)));
 
         return view('weathermap::kiosk', [
             'title' => __('weathermap::weathermap.kiosk_title'),
-            'maps' => $maps->map(static fn (WeathermapMap $m): array => [
-                'id' => $m->id,
-                'name' => $m->name,
-                'slug' => $m->slug,
-            ])->all(),
+            'maps' => $active->map($serialize)->all(),
+            'allMaps' => $visible->map($serialize)->all(),
             'rotateSeconds' => $rotateSeconds,
             'assets' => AssetManifest::entry('kiosk'),
         ]);

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { apiGet } from '../shared/api';
 import { BUILTIN_ICONS, formatBits, isIconNode } from '../shared/geometry';
+import { parseSubmapId } from '../shared/utils';
 import type {
     AlignMode,
     AnnotationDef,
@@ -13,6 +14,7 @@ import type {
     DistributeAxis,
     LinkDef,
     MapDocument,
+    MapSummary,
     NeighborLookupItem,
     NodeDef,
     PortLookupItem,
@@ -32,6 +34,8 @@ const props = withDefaults(
         multiCount: number;
         multiNodeCount?: number;
         multiAnnotationCount?: number;
+        availableMaps?: MapSummary[];
+        currentMapId?: number;
         pngEnabled: boolean;
     }>(),
     {
@@ -40,6 +44,8 @@ const props = withDefaults(
         selectedCanvasItem: null,
         multiNodeCount: 0,
         multiAnnotationCount: 0,
+        availableMaps: () => [],
+        currentMapId: undefined,
     },
 );
 
@@ -137,6 +143,33 @@ function submitBulkLinkEdit(targetLinkIds: string[]): void {
 
     emit('bulk-edit-links', { linkIds: [...targetLinkIds], patch });
     resetBulkLinkForm();
+}
+
+function getSelectedSubmapId(url: string | null): string {
+    return parseSubmapId(url) ?? '';
+}
+
+function getFallbackSubmapLabel(id: string): string {
+    if (props.currentMapId !== undefined && Number(id) === props.currentMapId) {
+        return `Map #${id} (current map)`;
+    }
+    return `Map #${id} (unavailable)`;
+}
+
+function hasSubmapOption(id: string): boolean {
+    if (id === '') return true;
+    return props.availableMaps.some((m) => String(m.id) === id);
+}
+
+function onSubmapSelect(target: { infoUrl: string | null }, event: Event): void {
+    const rawId = (event.target as HTMLSelectElement).value;
+    if (rawId !== '') {
+        target.infoUrl = `/weathermap/maps/${rawId}`;
+        emit('commit');
+    } else if (parseSubmapId(target.infoUrl) !== null) {
+        target.infoUrl = null;
+        emit('commit');
+    }
 }
 
 function onNodeIconTypeChange(): void {
@@ -830,6 +863,27 @@ function moveVia(idx: number, delta: -1 | 1): void {
             </div>
 
             <div class="wm-field">
+                <label class="wm-label" for="wm-a-submap">Link to Submap (Drill-Down)</label>
+                <select
+                    id="wm-a-submap"
+                    class="wm-select"
+                    :value="getSelectedSubmapId(selectedAnnotation.infoUrl)"
+                    @change="onSubmapSelect(selectedAnnotation, $event)"
+                >
+                    <option value="">&mdash; None / Custom URL &mdash;</option>
+                    <option
+                        v-if="!hasSubmapOption(getSelectedSubmapId(selectedAnnotation.infoUrl))"
+                        :value="getSelectedSubmapId(selectedAnnotation.infoUrl)"
+                    >
+                        {{ getFallbackSubmapLabel(getSelectedSubmapId(selectedAnnotation.infoUrl)) }}
+                    </option>
+                    <option v-for="m in availableMaps" :key="m.id" :value="String(m.id)">
+                        {{ m.name }} (#{{ m.id }})
+                    </option>
+                </select>
+            </div>
+
+            <div class="wm-field">
                 <label class="wm-label" for="wm-a-url">Click URL (optional)</label>
                 <input id="wm-a-url" v-model="selectedAnnotation.infoUrl" class="wm-input" placeholder="https://... or /device/..." @change="emit('commit')" />
             </div>
@@ -1009,6 +1063,27 @@ function moveVia(idx: number, delta: -1 | 1): void {
                     <label class="wm-label" for="wm-n-out">Outline</label>
                     <input id="wm-n-out" v-model="selectedNode.outlineColor" type="color" class="wm-input" style="padding: 2px" @change="emit('commit')" />
                 </div>
+            </div>
+
+            <div class="wm-field">
+                <label class="wm-label" for="wm-n-submap">Link to Submap (Drill-Down)</label>
+                <select
+                    id="wm-n-submap"
+                    class="wm-select"
+                    :value="getSelectedSubmapId(selectedNode.infoUrl)"
+                    @change="onSubmapSelect(selectedNode, $event)"
+                >
+                    <option value="">&mdash; None / Custom URL &mdash;</option>
+                    <option
+                        v-if="!hasSubmapOption(getSelectedSubmapId(selectedNode.infoUrl))"
+                        :value="getSelectedSubmapId(selectedNode.infoUrl)"
+                    >
+                        {{ getFallbackSubmapLabel(getSelectedSubmapId(selectedNode.infoUrl)) }}
+                    </option>
+                    <option v-for="m in availableMaps" :key="m.id" :value="String(m.id)">
+                        {{ m.name }} (#{{ m.id }})
+                    </option>
+                </select>
             </div>
 
             <div class="wm-field">

@@ -13,6 +13,7 @@
     <div
         id="weathermap-kiosk-root"
         data-maps='@json($maps)'
+        data-all-maps='@json($allMaps ?? $maps)'
         data-rotate-seconds="{{ $rotateSeconds }}"
     ></div>
 

@@ -48,6 +48,7 @@ import type {
     LinkDef,
     MapDetail,
     MapDocument,
+    MapSummary,
     NeighborLookupItem,
     NodeDef,
     Point,
@@ -86,6 +87,7 @@ const selectedViaIndex = ref<number | null>(null);
 const clipboard = ref<ClipboardSelection | null>(null);
 const pasteCascadeCount = ref(0);
 const duplicating = ref(false);
+const availableMaps = ref<MapSummary[]>([]);
 const linkStartNodeId = ref<string | null>(null);
 const newLinkViaStyle = ref<'angled' | 'curved'>('angled');
 const draftLinkWaypoints = ref<Point[]>([]);
@@ -1450,8 +1452,22 @@ function onBeforeUnload(e: BeforeUnloadEvent): void {
     }
 }
 
+async function loadAvailableMaps(): Promise<void> {
+    try {
+        const res = await apiGet<{ maps?: MapSummary[] }>('/weathermap/api/maps');
+        if (Array.isArray(res?.maps)) {
+            availableMaps.value = res.maps
+                .filter((m) => m && typeof m.id === 'number' && m.id !== props.mapId)
+                .map((m) => ({ id: m.id, name: String(m.name ?? ''), slug: String(m.slug ?? '') }));
+        }
+    } catch {
+        // Non-fatal: manual Custom Click URL input remains available
+    }
+}
+
 onMounted(() => {
     void loadMap();
+    void loadAvailableMaps();
     window.addEventListener('keydown', onKeydown);
     window.addEventListener('beforeunload', onBeforeUnload);
 });
@@ -2168,6 +2184,8 @@ onBeforeUnmount(() => {
                     :multi-count="multiSelectionCount"
                     :multi-node-count="selectedNodeIds.length"
                     :multi-annotation-count="selectedAnnotationIds.length"
+                    :available-maps="availableMaps"
+                    :current-map-id="mapId"
                     :png-enabled="pngEnabled"
                     @commit="commitHistory"
                     @delete-selected="deleteSelected"
