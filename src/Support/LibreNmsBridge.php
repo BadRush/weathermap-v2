@@ -8,6 +8,7 @@ use App\Facades\LibrenmsConfig;
 use DateTimeZone;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -24,6 +25,8 @@ final class LibreNmsBridge
     public const string EDIT_PERMISSION = 'weathermap.edit';
 
     public const string DEFAULT_TIMEZONE = 'Asia/Jakarta';
+
+    public const string PERMISSION_SEEDED_CACHE_KEY = 'weathermap:edit_permission_seeded';
 
     public static function config(string $key, mixed $default = null): mixed
     {
@@ -120,6 +123,29 @@ final class LibreNmsBridge
         return is_array($fallback) ? $fallback : [];
     }
 
+    /**
+     * Check whether scheduled background PNG rendering is enabled in Plugin Settings (defaults to true).
+     */
+    public static function isPngRenderingEnabled(): bool
+    {
+        $settings = self::pluginSettings();
+        if (! array_key_exists('png_rendering_enabled', $settings)) {
+            return true;
+        }
+
+        $value = $settings['png_rendering_enabled'];
+        if ($value === null) {
+            return true;
+        }
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        $parsed = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+        return $parsed ?? true;
+    }
+
     public static function userId(Authenticatable $user): ?int
     {
         $id = $user->getAuthIdentifier();
@@ -189,6 +215,9 @@ final class LibreNmsBridge
     /**
      * Ensure the custom Spatie permission `weathermap.edit` exists inside LibreNMS without failing
      * if migrations haven't run yet or Spatie Permission is not installed.
+     *
+     * Guarded by a 12-hour cache flag and a `hasPermissionTo()` check so it never executes
+     * unnecessary queries or triggers Spatie's `forgetCachedPermissions()` cache flush on hot paths.
      */
     public static function ensureEditPermissionExists(): void
     {
@@ -197,15 +226,40 @@ final class LibreNmsBridge
         }
 
         try {
-            $perm = Permission::firstOrCreate(
-                ['name' => self::EDIT_PERMISSION, 'guard_name' => 'web'],
-            );
+            if (Cache::get(self::PERMISSION_SEEDED_CACHE_KEY) === true) {
+                return;
+            }
+        } catch (Throwable) {
+            // Cache store may not be configured yet
+        }
+
+        try {
+            $perm = Permission::query()
+                ->where('name', self::EDIT_PERMISSION)
+                ->where('guard_name', 'web')
+                ->first();
+
+            if (! is_object($perm)) {
+                $perm = Permission::firstOrCreate(
+                    ['name' => self::EDIT_PERMISSION, 'guard_name' => 'web'],
+                );
+            }
 
             if (class_exists(Role::class)) {
-                $admin = Role::where('name', 'admin')->first();
-                if (is_object($admin) && method_exists($admin, 'givePermissionTo')) {
+                $admin = Role::query()->where('name', 'admin')->first();
+                if (
+                    is_object($admin)
+                    && method_exists($admin, 'givePermissionTo')
+                    && (! method_exists($admin, 'hasPermissionTo') || ! $admin->hasPermissionTo($perm))
+                ) {
                     $admin->givePermissionTo($perm);
                 }
+            }
+
+            try {
+                Cache::put(self::PERMISSION_SEEDED_CACHE_KEY, true, 43200);
+            } catch (Throwable) {
+                // Ignore cache write failures
             }
         } catch (Throwable) {
             // Database may not be migrated yet during composer/package discovery

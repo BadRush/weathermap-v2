@@ -69,6 +69,7 @@
 
         <div class="checkbox" style="margin-bottom: 16px;">
             <label>
+                <input type="hidden" name="settings[png_rendering_enabled]" value="0">
                 <input
                     type="checkbox"
                     name="settings[png_rendering_enabled]"

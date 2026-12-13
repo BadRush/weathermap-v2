@@ -39,6 +39,8 @@ final class MapController extends Controller
     public function index(Request $request): View
     {
         $user = $this->requireUser($request);
+        LibreNmsBridge::ensureEditPermissionExists();
+
         /** @var Collection<int, WeathermapMap> $all */
         $all = WeathermapMap::query()->orderBy('name')->get();
         $maps = $all

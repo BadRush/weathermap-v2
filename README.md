@@ -1,6 +1,7 @@
 # weathermapV2 — Modern Network Weathermap Plugin for LibreNMS
 
 [![CI](https://github.com/BadRush/weathermap-v2/actions/workflows/ci.yml/badge.svg)](https://github.com/BadRush/weathermap-v2/actions/workflows/ci.yml)
+[![Packagist Version](https://img.shields.io/packagist/v/badrush/weathermap-v2.svg)](https://packagist.org/packages/badrush/weathermap-v2)
 [![PHP Version](https://img.shields.io/badge/PHP-%5E8.4%20%7C%208.5-777BB4?logo=php&logoColor=white)](https://www.php.net/)
 [![LibreNMS](https://img.shields.io/badge/LibreNMS-26.x%2B%20Plugin%20v2-38bdf8)](https://docs.librenms.org/Extensions/Plugin-System/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
@@ -46,26 +47,73 @@ It brings the visual clarity of classic [PHP Network Weathermap](http://www.netw
 
 ---
 
-## Quick Start
+## Installation in LibreNMS
 
-> For full step-by-step instructions (bare-metal, GitHub VCS, Docker, SELinux, `rrdcached`, Kiosk TV setup, upgrading, and troubleshooting), see **[docs/INSTALLATION.md](./docs/INSTALLATION.md)**.
+> For full step-by-step instructions (Docker `librenms/librenms`, SELinux, `rrdcached`, Kiosk TV setup, and troubleshooting), see **[docs/INSTALLATION.md](./docs/INSTALLATION.md)**.
 
-Run as the `librenms` user in `/opt/librenms` (always use `./scripts/composer_wrapper.php` and `./lnms plugin:add` rather than OS `/usr/bin/composer`):
+### Prerequisites
+
+- **LibreNMS 26.x+** (Laravel 12/13, Plugin v2)
+- **PHP `^8.4` / `8.5`** with **`php-gd` (FreeType enabled)**
+- **`rrdtool`** *(optional — required only if using RRD targets)*
+- *No Node.js required on your LibreNMS server* — pre-built frontend bundles (`dist/`) and DejaVu fonts are shipped inside every Composer release.
+
+> **Important:** Always run commands as the **`librenms`** user in `/opt/librenms` and use LibreNMS's bundled **`./lnms plugin:*`** and **`./scripts/composer_wrapper.php`** instead of OS `/usr/bin/composer` or raw `composer update`.
+
+### 1. Install from Packagist (Recommended)
 
 ```bash
-# Option A: Install from Packagist
-./lnms plugin:add badrush/weathermap-v2 '^1.0'
-./lnms migrate
-php artisan optimize:clear
+sudo su - librenms
+cd /opt/librenms
 
-# Option B: Install directly from GitHub (--global survives nightly LibreNMS daily.sh & auto-updates 1.x tags)
-./scripts/composer_wrapper.php config --global repositories.weathermap-v2 vcs https://github.com/BadRush/weathermap-v2
 ./lnms plugin:add badrush/weathermap-v2 '^1.0'
-./lnms migrate
+./lnms migrate --force
 php artisan optimize:clear
 ```
 
-Then open **Overview → Plugins → WeathermapV2** (or `/weathermap`) in LibreNMS.
+### 2. Enable & Verify in LibreNMS
+
+1. Log in to LibreNMS as an administrator.
+2. Go to **Overview → Plugins → Plugin Admin** (`/plugin/settings`) and verify **`weathermapV2`** is enabled.
+3. Open **Settings** (`/plugin/settings/weathermapV2`) to confirm there are no GD/FreeType warnings and optionally adjust timezone (defaults to `Asia/Jakarta` / `WIB`), additional editor roles, or scheduled PNG rendering.
+4. Open **Overview → Plugins → WeathermapV2** (or go directly to `/weathermap`).
+
+### 3. Upgrade & Auto-Updates
+
+- **Manual upgrade** (pulls the latest `1.x` release from Packagist matching `^1.0`):
+  ```bash
+  sudo su - librenms
+  cd /opt/librenms
+
+  ./lnms plugin:sync
+  ./lnms migrate --force
+  php artisan optimize:clear
+  ```
+- **Nightly auto-updates**: Because `badrush/weathermap-v2` is installed with the caret constraint `'^1.0'` in `/opt/librenms/composer.plugins.json`, LibreNMS's nightly `daily.sh` automatically updates the plugin and runs migrations whenever auto-updates are enabled.
+
+### 4. Alternative: Install Directly from GitHub (VCS, `daily.sh`-Safe)
+
+If you prefer pulling directly from GitHub instead of Packagist, register the repository with **`--global`** so LibreNMS's nightly `daily.sh` (`git checkout -- composer.json composer.lock`) does not wipe it:
+
+```bash
+sudo su - librenms
+cd /opt/librenms
+
+./scripts/composer_wrapper.php config --global repositories.weathermap-v2 vcs https://github.com/BadRush/weathermap-v2
+./lnms plugin:add badrush/weathermap-v2 '^1.0'
+./lnms migrate --force
+php artisan optimize:clear
+```
+
+### 5. Uninstall
+
+```bash
+sudo su - librenms
+cd /opt/librenms
+
+./lnms plugin:remove badrush/weathermap-v2
+php artisan optimize:clear
+```
 
 ---
 

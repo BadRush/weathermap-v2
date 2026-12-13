@@ -58,6 +58,7 @@ class WeathermapServiceProvider extends ServiceProvider
                     rrdDir: LibreNmsBridge::rrdDir(),
                     rrdtoolBin: LibreNmsBridge::rrdtoolBinary(),
                     rrdcached: LibreNmsBridge::rrdcached(),
+                    timeoutSeconds: (int) config('weathermap.rrd_timeout', 5),
                 ),
                 new StaticSource,
             ]);
@@ -98,7 +99,6 @@ class WeathermapServiceProvider extends ServiceProvider
         $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
 
         Gate::policy(WeathermapMap::class, WeathermapMapPolicy::class);
-        LibreNmsBridge::ensureEditPermissionExists();
 
         if ($this->app->runningInConsole()) {
             $this->commands([
@@ -109,10 +109,13 @@ class WeathermapServiceProvider extends ServiceProvider
 
             if ((bool) config('weathermap.schedule_enabled', true)) {
                 $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
+                    $cron = config('weathermap.schedule_cron', '2-59/5 * * * *');
                     $schedule->command('weathermap:render')
-                        ->everyFiveMinutes()
-                        ->withoutOverlapping()
-                        ->onOneServer();
+                        ->cron(is_string($cron) && trim($cron) !== '' ? trim($cron) : '2-59/5 * * * *')
+                        ->when(static fn (): bool => LibreNmsBridge::isPngRenderingEnabled())
+                        ->withoutOverlapping(10)
+                        ->onOneServer()
+                        ->runInBackground();
                 });
             }
         }

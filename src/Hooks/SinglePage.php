@@ -7,6 +7,7 @@ namespace BadRush\Weathermap\Hooks;
 use BadRush\Weathermap\Models\WeathermapMap;
 use BadRush\Weathermap\Policies\WeathermapMapPolicy;
 use BadRush\Weathermap\Render\GdRenderer;
+use BadRush\Weathermap\Support\LibreNmsBridge;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Collection;
 use LibreNMS\Interfaces\Plugins\Hooks\SinglePageHook;
@@ -24,6 +25,8 @@ final class SinglePage implements SinglePageHook
      */
     public function handle(string $pluginName, array $settings, Authenticatable $user, WeathermapMapPolicy $policy): array
     {
+        LibreNmsBridge::ensureEditPermissionExists();
+
         $maps = [];
         try {
             /** @var Collection<int, WeathermapMap> $all */

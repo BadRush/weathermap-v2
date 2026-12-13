@@ -7,6 +7,7 @@ namespace BadRush\Weathermap\Data;
 use BadRush\Weathermap\Document\MapSettings;
 use BadRush\Weathermap\Document\TargetTerm;
 use Symfony\Component\Process\Process;
+use Throwable;
 
 /**
  * Reads time-series values via `rrdtool fetch` using strict array arguments (no shell interpolation),
@@ -14,11 +15,16 @@ use Symfony\Component\Process\Process;
  */
 final class RrdSource implements DataSourceInterface
 {
+    private readonly int $timeoutSeconds;
+
     public function __construct(
         private readonly string $rrdDir,
         private readonly string $rrdtoolBin = 'rrdtool',
         private readonly ?string $rrdcached = null,
-    ) {}
+        int $timeoutSeconds = 5,
+    ) {
+        $this->timeoutSeconds = max(1, min(30, $timeoutSeconds));
+    }
 
     public function supports(TargetTerm $term): bool
     {
@@ -61,8 +67,13 @@ final class RrdSource implements DataSourceInterface
         }
 
         $process = new Process($args);
-        $process->setTimeout(10);
-        $process->run();
+        $process->setTimeout($this->timeoutSeconds);
+
+        try {
+            $process->run();
+        } catch (Throwable $e) {
+            return DataReading::empty('rrdtool fetch failed: '.$e->getMessage());
+        }
 
         if (! $process->isSuccessful()) {
             return DataReading::empty('rrdtool fetch failed: '.trim($process->getErrorOutput()));

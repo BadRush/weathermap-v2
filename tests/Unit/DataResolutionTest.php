@@ -35,6 +35,19 @@ final class DataResolutionTest extends TestCase
                     default => null,
                 };
             }
+
+            public function findManyByIds(array $portIds): array
+            {
+                $out = [];
+                foreach ($portIds as $id) {
+                    $snap = $this->findById($id);
+                    if ($snap !== null) {
+                        $out[$id] = $snap;
+                    }
+                }
+
+                return $out;
+            }
         };
 
         $resolver = new TargetResolver([
@@ -78,6 +91,19 @@ final class DataResolutionTest extends TestCase
                     104 => new PortSnapshot(104, 1, 'rtr1 - Te0/0/4', 125_000_000.0, 125_000_000.0, 0.0, 0.0, true, true, $this->now - 30),
                     default => null,
                 };
+            }
+
+            public function findManyByIds(array $portIds): array
+            {
+                $out = [];
+                foreach ($portIds as $id) {
+                    $snap = $this->findById($id);
+                    if ($snap !== null) {
+                        $out[$id] = $snap;
+                    }
+                }
+
+                return $out;
             }
         };
 

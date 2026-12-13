@@ -7,9 +7,11 @@ namespace BadRush\Weathermap\Http\Controllers;
 use BadRush\Weathermap\Models\WeathermapMap;
 use BadRush\Weathermap\Policies\WeathermapMapPolicy;
 use BadRush\Weathermap\Services\MapRendererService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Cache;
 
 final class ImageController extends Controller
 {
@@ -37,8 +39,19 @@ final class ImageController extends Controller
         $path = $thumbnail ? $this->renderer->thumbnailPath($map) : $this->renderer->pngPath($map);
 
         if (! is_file($path)) {
-            $ok = $this->renderer->renderPngToStorage($map);
-            if (! $ok || ! is_file($path)) {
+            $waitSeconds = max(0, min(30, (int) config('weathermap.png_lock_wait_seconds', 15)));
+
+            try {
+                Cache::lock("weathermap:png-render:{$map->id}", 30)->block($waitSeconds, function () use ($map, $path): void {
+                    if (! is_file($path)) {
+                        $this->renderer->renderPngToStorage($map);
+                    }
+                });
+            } catch (LockTimeoutException) {
+                // Another worker is still rendering this map; fall through to the final disk check below.
+            }
+
+            if (! is_file($path)) {
                 abort(503, 'Map PNG is currently unavailable.');
             }
         }

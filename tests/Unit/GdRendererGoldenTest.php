@@ -414,6 +414,19 @@ final class GdRendererGoldenTest extends TestCase
                     default => null,
                 };
             }
+
+            public function findManyByIds(array $portIds): array
+            {
+                $out = [];
+                foreach ($portIds as $id) {
+                    $snap = $this->findById($id);
+                    if ($snap !== null) {
+                        $out[$id] = $snap;
+                    }
+                }
+
+                return $out;
+            }
         };
 
         $doc = new MapDocument(

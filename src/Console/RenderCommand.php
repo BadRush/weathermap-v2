@@ -7,6 +7,7 @@ namespace BadRush\Weathermap\Console;
 use BadRush\Weathermap\Models\WeathermapMap;
 use BadRush\Weathermap\Render\GdRenderer;
 use BadRush\Weathermap\Services\MapRendererService;
+use BadRush\Weathermap\Support\LibreNmsBridge;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Collection;
 
@@ -28,9 +29,16 @@ final class RenderCommand extends Command
 
         $mapFilter = $this->option('map');
         $force = (bool) $this->option('force');
+        $hasMapFilter = is_string($mapFilter) && $mapFilter !== '';
+
+        if (! $force && ! $hasMapFilter && ! LibreNmsBridge::isPngRenderingEnabled()) {
+            $this->info('Scheduled PNG rendering is disabled in plugin settings; skipping.');
+
+            return self::SUCCESS;
+        }
 
         $query = WeathermapMap::query()->orderBy('id');
-        if (is_string($mapFilter) && $mapFilter !== '') {
+        if ($hasMapFilter) {
             if (ctype_digit($mapFilter)) {
                 $query->where('id', (int) $mapFilter);
             } else {
@@ -59,6 +67,8 @@ final class RenderCommand extends Command
                 $failed++;
                 $this->error("Failed #{$map->id} {$map->name}: ".($map->last_render_error ?? 'Unknown error'));
             }
+
+            gc_collect_cycles();
         }
 
         $this->info("Weathermap render complete: {$rendered} succeeded, {$failed} failed.");

@@ -4,6 +4,23 @@ All notable changes to **`badrush/weathermap-v2`** (**weathermapV2**) will be do
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-13
+
+### Fixed
+- **Zero-Impact LibreNMS Poller Boot Isolation**:
+  - Removed `LibreNmsBridge::ensureEditPermissionExists()` from `WeathermapServiceProvider::boot()` so `poller.php`, `lnms device:poll`, and `poller-wrapper.py` execute zero Weathermap DB writes and zero Spatie `forgetCachedPermissions()` cache flushes on boot.
+  - Moved permission seeding lazily to Weathermap web/settings entrypoints (`Settings::handle()`, `SinglePage::handle()`, `MapController::index()`), guarded by a 12-hour cache key (`weathermap:edit_permission_seeded`) and a `hasPermissionTo()` check before calling `givePermissionTo()`.
+- **Non-Blocking Staggered Scheduler & Working PNG Toggle**:
+  - Updated scheduled `weathermap:render` to run with `->runInBackground()`, staggered `->cron('2-59/5 * * * *')` (configurable via `WEATHERMAP_SCHEDULE_CRON`), bounded `->withoutOverlapping(10)`, `->onOneServer()`, and `->when(fn () => LibreNmsBridge::isPngRenderingEnabled())`, preventing `artisan schedule:run` from ever delaying LibreNMS 26.x's 10-second `DispatchPollingWork` loop or colliding with `:00/:05` poller bursts.
+  - Added `<input type="hidden" name="settings[png_rendering_enabled]" value="0">` in `settings.blade.php` + boolean normalization in `Settings::handle()` and `LibreNmsBridge::isPngRenderingEnabled()` so unchecking **Enable Scheduled PNG Rendering** persists cleanly and is honored by `weathermap:render` (overridable via `--force` or `--map=`).
+  - Added `gc_collect_cycles()` per map iteration in `RenderCommand` to keep memory flat across large deployments.
+- **Zero N+1 Queries on `ports` & `devices` During Renders**:
+  - Added batch `PortRepositoryInterface::findManyByIds()` and projected Eloquent/DB queries in `LibreNmsPortRepository` (preserving `Port::getLabel()` and `Port::getSpeeds()` with eager-loaded `device:device_id,hostname,os,status`).
+  - Added request-scoped `prefetch()` / `clearPrefetch()` on `PortDbSource` and `TargetResolver`, wrapped in `try { ... } finally { ... }` inside `SceneBuilder::build()` to fetch all map port metrics in a single query.
+- **RRD Timeout Safety & On-Demand PNG Render Stampede Lock**:
+  - Added configurable `rrd_timeout` (`WEATHERMAP_RRD_TIMEOUT`, default `5s`, clamped `1–30s`) and `try/catch (Throwable)` around `$process->run()` in `RrdSource` so slow or timed-out `rrdtool` invocations gracefully return an empty reading instead of aborting renders or returning HTTP 500.
+  - Guarded on-demand PNG generation in `ImageController::serve()` with `Cache::lock("weathermap:png-render:{$map->id}", 30)->block(...)` (wait configurable via `WEATHERMAP_PNG_LOCK_WAIT_SECONDS`, default `15s`) and double-checked `is_file($path)` to prevent concurrent GD render stampedes.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

@@ -21,6 +21,39 @@ final class TargetResolver
         private readonly array $sources,
     ) {}
 
+    /**
+     * Batch-prefetch port snapshots for all TargetExpr instances in an upcoming map render.
+     *
+     * @param  iterable<TargetExpr>  $expressions
+     */
+    public function prefetch(iterable $expressions): void
+    {
+        $portIds = [];
+        foreach ($expressions as $expr) {
+            foreach ($expr->terms as $term) {
+                if ($term->source === TargetTerm::SOURCE_PORT && $term->portId !== null && $term->portId > 0) {
+                    $portIds[$term->portId] = $term->portId;
+                }
+            }
+        }
+
+        $ids = array_values($portIds);
+        foreach ($this->sources as $source) {
+            if ($source instanceof PortDbSource) {
+                $source->prefetch($ids);
+            }
+        }
+    }
+
+    public function clearPrefetch(): void
+    {
+        foreach ($this->sources as $source) {
+            if ($source instanceof PortDbSource) {
+                $source->clearPrefetch();
+            }
+        }
+    }
+
     public function resolve(TargetExpr $expr, MapSettings $settings, ?int $now = null): DataReading
     {
         $now ??= time();
